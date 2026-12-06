@@ -56,17 +56,18 @@ module StandardFlags
       end
     end
 
-    attr_reader :tombstones, :units, :clients
+    attr_reader :tombstones, :units, :clients, :static_rules
 
     def self.empty
       new(flags: {}, tombstones: {}, units: {}, env_resolver: nil)
     end
 
-    def initialize(flags:, tombstones:, units:, env_resolver:, clients: {})
+    def initialize(flags:, tombstones:, units:, env_resolver:, clients: {}, static_rules: {})
       @flags = flags.freeze
       @tombstones = tombstones.freeze
       @units = units.freeze
       @clients = clients.freeze
+      @static_rules = static_rules.freeze
       @env_resolver = env_resolver
       freeze
     end
@@ -84,7 +85,7 @@ module StandardFlags
 
       probe = Unit.new(name: unit, resolver: ->(_context) { unit_key }, key: nil)
       Registry.new(flags: @flags, tombstones: @tombstones, units: @units.merge(unit => probe), env_resolver: @env_resolver,
-                   clients: @clients)
+                   clients: @clients, static_rules: @static_rules)
     end
 
     # The declared client (a ClientApp) for `platform` in `group` (nil is the
@@ -97,6 +98,11 @@ module StandardFlags
 
     def key?(key)
       @flags.key?(key.to_sym)
+    end
+
+    # The StaticRule declared for `key` in code, or nil.
+    def static_rule(key)
+      @static_rules[key.to_sym]
     end
 
     def tombstoned?(key)
@@ -179,6 +185,7 @@ module StandardFlags
         @tombstones = {}
         @units = {}
         @clients = {}
+        @static_rules = {}
         @env_resolver = nil
       end
 
@@ -244,13 +251,29 @@ module StandardFlags
         @clients[client.name] = client
       end
 
+      # A runtime rule declared in code (see StandardFlags::StaticRule),
+      # checked once every flag and unit is declared.
+      #
+      #   static_rule :new_checkout, status: :running, percentage_bps: 2_500
+      def static_rule(key, **attributes)
+        key = key.to_sym
+        raise DefinitionError, "static_rule :#{key} is declared twice" if @static_rules.key?(key)
+
+        @static_rules[key] = attributes
+      end
+
       def build
         validate_tombstones!
         validate_units!
         validate_audiences!
         validate_wire_names!
         validate_client_pins!
-        Registry.new(flags: @flags, tombstones: @tombstones, units: @units, env_resolver: @env_resolver, clients: @clients)
+        registry = Registry.new(flags: @flags, tombstones: @tombstones, units: @units, env_resolver: @env_resolver, clients: @clients)
+        return registry if @static_rules.empty?
+
+        static = @static_rules.to_h { |key, attributes| [ key, StaticRule.declare(key, attributes, registry) ] }
+        Registry.new(flags: @flags, tombstones: @tombstones, units: @units, env_resolver: @env_resolver, clients: @clients,
+                     static_rules: static)
       end
 
       private

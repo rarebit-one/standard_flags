@@ -19,18 +19,23 @@ module StandardFlags
     # With `environments:` (`flags:list ENVS=staging,production`, or
     # `ENVS=all`) it lists instead each flag's code default in every one of
     # those environments: `default:` per environment, or the off value
-    # marked `(forbidden)` where `forbidden_in:` forces it. ENV pins and runtime
-    # rules belong to one process, so they are left out.
+    # marked `(forbidden)` where `forbidden_in:` forces it. Per-platform
+    # defaults follow in brackets (`false (ios: true)`), and a static rule
+    # (which is code) replaces the default with what it serves everyone,
+    # marked `(static rule)`, or `(static rule, targeted)` when it serves
+    # different units differently. ENV pins and stored runtime rules belong
+    # to one process, so they are left out.
     class List
       HEADERS = %w[key kind value reason env_var remove_by].freeze
       RUNTIME_HEADERS = (HEADERS + %w[rule]).freeze
 
-      # Every environment the registry names (in `default:` and
-      # `forbidden_in:`), and the current one, sorted.
+      # Every environment the registry names (in `default:`,
+      # `platform_default:` and `forbidden_in:`), and the current one, sorted.
       def self.environments(registry)
         named = registry.definitions.flat_map do |definition|
           declared = definition.declared_default
-          (declared.is_a?(Hash) ? declared.keys : []) + definition.forbidden_in
+          per_platform = definition.platform_default.values.flat_map { |value| value.is_a?(Hash) ? value.keys : [] }
+          (declared.is_a?(Hash) ? declared.keys : []) + per_platform + definition.forbidden_in
         end
         (named + [ registry.current_env ]).map(&:to_s).uniq.sort
       end
@@ -43,18 +48,18 @@ module StandardFlags
       def headers
         return [ "key", "kind", *@environments, "remove_by" ] if @environments
 
-        Runtime.enabled? ? RUNTIME_HEADERS : HEADERS
+        rule_column? ? RUNTIME_HEADERS : HEADERS
       end
 
       def rows
         return environment_rows if @environments
 
-        runtime = Runtime.enabled?
+        rule_column = rule_column?
         @registry.definitions.sort_by(&:key).map do |definition|
           evaluation = Evaluator.evaluate(@registry, definition.key, Context.empty)
           row = [ definition.key.to_s, definition.kind.to_s, evaluation.value.to_s, evaluation.reason,
                   evaluation.source_env_var || "-", lifecycle(definition) ]
-          runtime ? row << (Runtime.snapshot.rule(definition.key)&.status || "-") : row
+          rule_column ? row << rule_cell(definition.key) : row
         end
       end
 
@@ -73,10 +78,40 @@ module StandardFlags
         end
       end
 
+      # With runtime rules on, or any static rule: the status of the rule
+      # that decides, marked `(static)` when it is a static rule.
+      def rule_column?
+        Runtime.enabled? || !@registry.static_rules.empty?
+      end
+
+      def rule_cell(key)
+        rule = Runtime.effective_rule(@registry, key)
+        return "-" unless rule
+
+        rule.equal?(@registry.static_rule(key)&.rule) ? "#{rule.status} (static)" : rule.status
+      end
+
       def code_value(definition, env)
         return "#{definition.off_value} (forbidden)" if definition.forbidden_in?(env)
 
-        definition.default_for(env).to_s
+        static = @registry.static_rule(definition.key)
+        return static_value(definition, static.rule, env) if static
+
+        value = definition.default_for(env).to_s
+        platforms = definition.platform_default.keys.sort.filter_map do |platform|
+          own = definition.default_for(env, platform).to_s
+          "#{platform}: #{own}" unless own == value
+        end
+        platforms.empty? ? value : "#{value} (#{platforms.join(', ')})"
+      end
+
+      # What a static rule serves everyone, when it serves everyone one value.
+      def static_value(definition, rule, env)
+        served = rule.stopped? ? rule.stop_value : rule.fallthrough_value
+        everyone = rule.stopped? || (!rule.needs_unit? && rule.platforms.empty? && rule.versions.empty? && rule.builds.empty?)
+        return "#{definition.default_for(env)} (static rule, targeted)" unless everyone && served
+
+        "#{definition.value_from_wire(served)} (static rule)"
       end
 
       def lifecycle(definition)
@@ -469,7 +504,16 @@ module StandardFlags
           readonly reason: string;
           readonly source: string;
           readonly pinned: FlagPin | null;
+          /** The flag's static rule (declared in code), or null. */
+          readonly static: FlagStaticRule | null;
           readonly rule: FlagRuleSummary | null;
+        }
+
+        export interface FlagStaticRule {
+          readonly status: RuleStatus;
+          readonly precedence: "over" | "under";
+          /** Whether it decides now (with precedence under, a running or stopped stored rule decides). */
+          readonly serving: boolean;
         }
 
         export interface FlagList {
@@ -498,6 +542,7 @@ module StandardFlags
           readonly default: string | null;
           readonly evaluation: FlagEvaluation;
           readonly pinned: FlagPin | null;
+          readonly static: FlagStaticRule | null;
           readonly runtime_rules: boolean;
           readonly rule: FlagRule | null;
           readonly store_revision: number | null;

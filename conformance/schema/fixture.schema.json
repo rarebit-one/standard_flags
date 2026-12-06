@@ -369,6 +369,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "platform_default": {
+          "description": "platform => value, or platform => { environment => value } (environments it doesn't list use default).",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {}
+        },
+        "apply_at": {
+          "enum": [
+            "live",
+            "launch"
+          ]
         }
       },
       "additionalProperties": false
@@ -435,6 +447,70 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/tombstone"
+          }
+        },
+        "static_rules": {
+          "description": "Runtime rules declared in code: the key, precedence (over or under; over when absent) and the rule's attributes, as stored rules have them.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "key"
+            ],
+            "properties": {
+              "key": {
+                "$ref": "#/$defs/flag_key"
+              },
+              "precedence": {
+                "enum": [
+                  "over",
+                  "under"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "stopped"
+                ]
+              },
+              "percentage_bps": {
+                "type": "integer"
+              },
+              "rollout_value": {
+                "$ref": "#/$defs/flag_value"
+              },
+              "variant_weights": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              "fallthrough_value": {
+                "$ref": "#/$defs/flag_value"
+              },
+              "stop_value": {
+                "$ref": "#/$defs/flag_value"
+              },
+              "platforms": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "versions": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "builds": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
           }
         }
       },
@@ -1062,6 +1138,19 @@
             },
             "variant": {
               "type": "string"
+            },
+            "metadata": {
+              "description": "OFREP flag metadata: applyAt when the flag declares apply_at:.",
+              "type": "object",
+              "properties": {
+                "applyAt": {
+                  "enum": [
+                    "live",
+                    "launch"
+                  ]
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

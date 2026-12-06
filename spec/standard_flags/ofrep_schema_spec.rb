@@ -116,6 +116,16 @@ RSpec.describe StandardFlags::OFREP do
       expect(errors("bulkEvaluationSuccess", body)).to eq([])
     end
 
+    it "validate with flag metadata (apply_at:)" do
+      define_flags do
+        kill_switch :ai, owner: "assistant", expose: { mobile: :chat_enabled }, apply_at: :launch
+      end
+      body = evaluate("/ofrep/v1/evaluate/flags")
+      expect(body["flags"]).to eq([ { "key" => "chat_enabled", "value" => true, "reason" => "DEFAULT", "variant" => "on",
+                                      "metadata" => { "applyAt" => "launch" } } ])
+      expect(errors("bulkEvaluationSuccess", body)).to eq([])
+    end
+
     it "validate when empty" do
       body = StandardFlags.payload(:device, format: :ofrep)
       expect(errors("bulkEvaluationSuccess", body)).to eq([])

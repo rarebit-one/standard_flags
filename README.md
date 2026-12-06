@@ -136,6 +136,8 @@ end
 | `remove_by:`, `final:` | On `flag` (required) and `mode` (optional, together): the date it should be gone, and the value it settles on. A mode's `final:` must be one of its values. |
 | `permanent:` | On `flag` and `mode`: `true` for a standing switch with no `remove_by:`/`final:`. |
 | `until_clients:` | On `compat`: `{ platform => "version" }`, the first client version per platform that no longer needs the shim. See [Compatibility windows](#compatibility-windows). |
+| `platform_default:` | `{ platform => value }`, or `{ platform => { env_name => value } }`: the code default for a client on that platform, in place of `default:` (a per-environment value falls back to `default:` in environments it doesn't list). Platforms must be in `config.client_platforms`. Needs `expose:`. See [Per-platform defaults](#per-platform-defaults). |
+| `apply_at:` | `:live` or `:launch`: when a client should apply a value it receives (at once, or at the next app launch). Metadata for clients; the server serves the same value either way. Needs `expose:`. See [Apply at](#apply-at). |
 
 The registry is validated when it loads. `StandardFlags::DefinitionError` is
 raised for a reused tombstoned key, a missing owner, a `flag` without
@@ -388,6 +390,65 @@ stored value the flag can't take (an unknown mode value, weights that don't
 sum, a bad version or build range) fails only that flag: its `fail:` value with
 `PARSE_ERROR`, reported once through the error reporter.
 
+### Rules in code
+
+A rule can also be declared in config/flags.rb, beside the flags, instead of
+stored. It decides exactly as a stored rule does, from the same place in the
+chain (below the ENV pin, above the code default), and needs no database:
+
+```ruby
+StandardFlags.define do
+  # ...
+  static_rule :new_checkout, status: :running, percentage_bps: 2_500
+  static_rule :strict_gates, fallthrough_value: :sensor, platforms: %w[ios android], precedence: :under
+  static_rule :ai_assistant, status: :stopped, stop_value: false
+end
+```
+
+Attributes are a stored rule's: `status:` (`:running`, the default, or
+`:stopped`), `percentage_bps:`, `rollout_value:`, `variant_weights:`,
+`fallthrough_value:`, `stop_value:`, and the conditions `platforms:`,
+`versions:`, `builds:` and `segments:` (`{ name => value }`). A static rule
+has no members and attaches no cohorts; those live in the store. Its salt is
+the flag's `bucketing:` salt, else the flag key, so every process buckets a
+unit the same way. It is checked when the registry loads, as `Start` checks a
+stored rule, and a bad one raises `StandardFlags::DefinitionError`.
+
+`precedence:` says how it sits beside a stored rule for the same flag:
+
+| `precedence:` | Decides | Writes to the flag |
+|---------------|---------|--------------------|
+| `:over` (default) | The static rule, always. A stored rule for the flag is never served. | Refused (`:static_rule`), since they would change nothing, except `Pause`, `Stop` and `RemoveMembers`, which clear a leftover stored rule down. Restore skips the flag. |
+| `:under` | A stored rule that is running or stopped; with no stored rule, or a draft or paused one, the static rule. | Allowed: an operation overrides the code at runtime (a kill switch thrown, a ramp), and `Pause` hands back to it. |
+
+**A stored rule left from before** (the flag was run from the database, then
+its rule moved into code) is never served under `:over`. While it is running
+or stopped, or still holds members, the health check warns; `Pause` it and
+`RemoveMembers` its members (unit keys can be personal data) to clear the
+warning. Those operations stay allowed for exactly that.
+
+**Taking over under `:under`.** The first operation on a flag with a static
+rule creates its stored rule with the static rule's salt and hash version,
+so ramping the stored rule to the same percentage keeps every unit where it
+was; only what you change moves.
+
+Static rules serve with runtime rules off (no store is touched) and while a
+store has never loaded. `Diagnostics.report[:static]` lists each one, with
+runtime rules on or off, with its precedence and whether it is serving; each
+flag's `rule_status` is the status of the rule that decides. `flags:list`
+shows it in the `rule` column marked `(static)`, the MCP tools' `list_flags`
+and `get_flag` carry `static:` (status, precedence, serving), and a
+static rule's answer has source `static_rule`.
+
+`config.rule_filter` ([Policy on stored rules](#policy-on-stored-rules))
+sees stored rules only. Static rules are code, so code review is their
+gate; a policy that must hold for them too belongs in a spec over
+`StandardFlags.registry.static_rules`.
+
+In specs, `with_rule` and `with_members` raise on a flag whose static rule
+has precedence `:over`, because the test rule would never serve; use
+`with_flag`, or declare the static rule `precedence: :under`.
+
 ### What a read costs
 
 * **Rules** are cached per process in an immutable snapshot: every rule,
@@ -457,8 +518,8 @@ and `definition` the flag's declaration, or nil for a rule whose flag is not
 declared. Only `nil` or `true` keeps the rule; `false` or a message drops
 it, and any other answer (`:drop`, a Hash, an Array) drops it too and is
 reported once as a malformed verdict. A dropped rule is left out of the
-snapshot, so its flag serves as if no rule were stored (the ENV pin, else the
-code default). It is listed in `Diagnostics.report[:runtime][:dropped]`, its
+snapshot, so its flag serves as if no rule were stored (the ENV pin, else
+its [static rule](#rules-in-code), else the code default). It is listed in `Diagnostics.report[:runtime][:dropped]`, its
 flag's `rule_status` is `"dropped"`, the MCP tools' rule (`dropped:`),
 `flags:show` and `flags:stale` say so, the health check warns about it, and
 `rule_dropped.standard_flags` is emitted once per process per flag and
@@ -658,7 +719,9 @@ never wait on each other.
 Failures carry a `code`: `:actor_missing`, `:unauthorized`, `:invalid`,
 `:limit_exceeded`, `:unknown_flag`, `:tombstoned_flag`, `:pinned_by_env`,
 `:stale_revision`, `:already_exists` (`CreateCohort` on a taken key),
-`:refused` (`config.validate_write`), `:runtime_rules_off`, `:audit_failed`, `:store_error` (reported) or `:error`
+`:refused` (`config.validate_write`), `:static_rule` (the flag's
+[rule is in code](#rules-in-code)), `:runtime_rules_off`, `:audit_failed`,
+`:store_error` (reported) or `:error`
 (unexpected, reported). A success means the change committed (or, inside the
 app's transaction, commits with it): a write whose transaction a swallowed
 error aborted fails with `:store_error` instead of reporting a change that
@@ -902,8 +965,9 @@ restore.call(at: Time.utc(2026, 11, 20, 9), keys: %w[new_checkout cohort:staff],
   overwritten. Targets are independent: when some fail the Result is a
   failure (`:partial_failure`) whose `value` still lists what was applied,
   what failed and why.
-- **Skipped**, with a note: ENV-pinned flags, undeclared or tombstoned
-  keys, flags with no audit history at T, and what the operations don't do
+- **Skipped**, with a note: ENV-pinned flags, flags whose
+  [static rule](#rules-in-code) has precedence `:over`, undeclared or
+  tombstoned keys, flags with no audit history at T, and what the operations don't do
   (un-stop a rule, clear a percentage, change a rule's salt).
 - **`actor:`** names who ran it (the record, as for any operation). The
   default is `StandardFlags::Actor.system("restore")`. A named actor goes
@@ -1646,6 +1710,36 @@ StandardFlags.payload(:device, for: device, client: { platform: "android", versi
 The embed returns the bulk endpoint's body, built the same way. The flat
 format stays the default, and `payload_digest` still hashes the flat payload.
 
+### Per-platform defaults
+
+A client compiled in its own release cycle often ships with a different
+safe default per platform. `platform_default:` declares it next to the
+flag:
+
+```ruby
+flag :home_tabs, owner: "mobile", remove_by: "2027-06-01", final: true, expose: { mobile: :homeTabs },
+                 default: false, platform_default: { ios: true, android: { "staging" => true } }
+```
+
+It is the code default for any evaluation whose context has a client on
+that platform: the OFREP answer, `requires_flag` on a request with client
+headers, and a runtime rule that serves nothing (or lacks a unit key). A
+per-environment value falls back to `default:` in environments it doesn't
+list. Every other layer (test overrides, `forbidden_in:`, ENV pins, runtime
+and static rules) still comes first, and a `forbidden_in:` flag must keep
+each platform's default off where it is forbidden. The manifest lists
+`platform_default`, so client tooling can carry the same defaults.
+
+### Apply at
+
+`apply_at: :launch` tells clients a flag's value takes effect at the next
+app launch (it rebuilds navigation, say), and `apply_at: :live` that it
+applies as soon as it arrives. Each OFREP success entry for the flag carries
+it as flag metadata, `"metadata": { "applyAt": "launch" }`; it is in the
+manifest (`"apply_at"`) and in the OpenFeature provider's `flag_metadata`
+(`"apply_at"`). Flags that don't declare it carry no metadata, so their
+entries and ETags are unchanged.
+
 ### Minimum client versions
 
 ```ruby
@@ -1988,6 +2082,13 @@ turn it into client types.
 - `min_client` is always present (`{}` without one). `permanent` is on
   entries of kind `flag` and `mode`; `remove_by` and `final` only when
   declared.
+- `platform_default` (as declared: a value per platform, or
+  `{ env_name => value }` for one that differs by environment) and
+  `apply_at` (`"live"` or `"launch"`) appear only when declared. The gem's
+  own reader ignores members it doesn't know, but a client check that
+  validates against an older copy of the schema (which allows no unlisted
+  members on a flag) refuses a manifest with either; update that copy
+  first.
 - A tombstone with deprecated wires carries `serve`, `until` and
   `until_clients` (`{}` when not given).
 - `clients` is the [client registry](#the-client-registry) as declared in
@@ -2176,7 +2277,7 @@ checks therefore agree on what breaks a shipped build.
 | Task | What it does |
 |------|--------------|
 | `bin/rails flags:list` | Every flag with its value, reason, deciding env var and remove_by (`permanent` for permanent flags). |
-| `bin/rails flags:list ENVS=staging,production` | Each flag's code default in each environment named (`ENVS=all`: every environment the registry names in `default:` and `forbidden_in:`, plus the current one); where `forbidden_in:` applies it shows the off value marked `(forbidden)`, such as `false (forbidden)`. ENV pins and runtime rules belong to one process, so they are left out. |
+| `bin/rails flags:list ENVS=staging,production` | Each flag's code default in each environment named (`ENVS=all`: every environment the registry names in `default:`, `platform_default:` and `forbidden_in:`, plus the current one); where `forbidden_in:` applies it shows the off value marked `(forbidden)`, such as `false (forbidden)`. Per-platform defaults that differ follow in brackets (`false (ios: true)`), and a [static rule](#rules-in-code) shows what it serves everyone, marked `(static rule)`, or `(static rule, targeted)`. ENV pins and stored runtime rules belong to one process, so they are left out. |
 | `bin/rails flags:stale` | Flags and modes past `remove_by`, with the `final:` value to keep. Permanent ones never appear. Tombstones whose `serve:` block is past `until:`. With runtime rules on, also stale rules and memberships due for purge ([Stale rules](#stale-rules)), and with `config.track_compat`, compat windows ready to remove ([Compatibility windows](#compatibility-windows)). |
 | `bin/rails flags:show KEY=` | One flag's declaration, value here, ENV pin and stored rule; `KEY=cohort:<key>` for a cohort. |
 | `bin/rails flags:set` / `ramp` / `start` / `pause` / `stop` / `members:add` / `members:remove` / `purge` | Break-glass changes through the audited operations ([Rake tasks for break-glass changes](#rake-tasks-for-break-glass-changes)). |
@@ -2435,8 +2536,9 @@ deliberate difference (the strict parser reading `TRUE` as on, say) is
 visible and can go in the migration notes. Outside RSpec,
 `StandardFlags::Testing::LegacyEquivalence.check(...)` returns the table
 (`rows`, `mismatches`, `render`). The flag is evaluated with only that
-variable set, through `forbidden_in:`, the pin and the code default; test
-overrides and runtime rules are left out, and nothing is reported.
+variable set, through `forbidden_in:`, the pin, the flag's
+[static rule](#rules-in-code) (it is code) and the code default; test
+overrides and stored runtime rules are left out, and nothing is reported.
 
 ### Testing a guard
 

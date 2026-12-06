@@ -182,7 +182,8 @@ module StandardFlags
           unreachable: (readiness unless readiness == true || readiness == false),
           warnings: store_warnings + public_targeting(registry, snapshot).map { |found| public_targeting_message(found) } +
                     snapshot.dropped.sort.map { |key, reason| RuleFilter.message(key, reason) } +
-                    snapshot.filter_failed.sort.map { |key, reason| RuleFilter.kept_message(key, reason) },
+                    snapshot.filter_failed.sort.map { |key, reason| RuleFilter.kept_message(key, reason) } +
+                    shadowed(registry, snapshot).map { |key| shadowed_message(key) },
           loaded: snapshot.loaded,
           stale: snapshot.stale,
           revision: snapshot.revision,
@@ -191,6 +192,32 @@ module StandardFlags
           rules: snapshot.rules.values.sort_by(&:key).map { |rule| rule_status(registry, rule) },
           dropped: snapshot.dropped.sort.map { |key, reason| { key: key, reason: reason } }
         }
+      end
+
+      # Keys of stored rules a static rule with precedence :over hides that
+      # would serve something, or still hold members: running or stopped, or
+      # with direct members. A paused or draft rule with no members is left
+      # alone, so pausing it and removing its members clears the warning.
+      def shadowed(registry, snapshot)
+        registry.static_rules.select do |key, static|
+          stored = snapshot.rule(key)
+          static.over? && stored && (stored.running? || stored.stopped? || stored.members?)
+        end.keys.sort
+      end
+
+      def shadowed_message(key)
+        "stored rule for :#{key} is never served: a static rule in code takes precedence (precedence :over); " \
+          "Pause it and remove its members to clear this"
+      end
+
+      # The rule that decides for `key`: its stored rule, its static rule, or
+      # nil. Touches the store only when runtime rules are on.
+      def effective_rule(registry, key)
+        static = registry.static_rule(key)
+        return static&.rule unless enabled?
+
+        stored = snapshot.rule(key)
+        static ? static.pick(stored) : stored
       end
 
       # Hard-deletes memberships removed or expired more than

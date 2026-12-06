@@ -81,7 +81,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `standard_flags/rspec`, and `StandardFlags::Testing::LegacyEquivalence`
   outside RSpec: the old reader beside the flag for every value in every
   environment, failing with the table when any row differs.
-
+- **Rules in code.** `static_rule :key, status:, percentage_bps:,
+  rollout_value:, variant_weights:, fallthrough_value:, stop_value:,
+  platforms:, versions:, builds:, segments:, precedence:` in config/flags.rb
+  (`StandardFlags::StaticRule`, `Registry#static_rule`). A static rule is
+  evaluated exactly as a stored rule, in the same place in the chain,
+  validated at boot as `Start` validates a stored one, and needs no
+  database: it serves with runtime rules off and before the store has ever
+  loaded. Its salt is the flag's `bucketing:` salt, else the flag key.
+  `precedence: :over` (the default) always decides, refuses writes to the
+  flag with the new code `:static_rule` (except `Pause`, `Stop` and
+  `RemoveMembers`, which clear a leftover stored rule down), makes Restore
+  skip it, and warns in the health check about a hidden stored rule that is
+  running, stopped or holds members. `precedence: :under` yields to a
+  running or stopped stored rule, so operations can override it and `Pause`
+  hands back; the stored rule is created with the static rule's salt and
+  hash version, so taking over at the same percentage moves no unit.
+  `Diagnostics.report[:static]` lists them (runtime rules on or off);
+  `flags:list` marks them `(static)`, the MCP tools carry `static:` and
+  source `static_rule`, `flags:list ENVS=` and the legacy equivalence table
+  include them, and `with_rule` / `with_members` raise on an `:over` one.
+  No more subclassing the store to add rules from code.
+- **`platform_default:`** on exposed flags: `{ platform => value }` or
+  `{ platform => { env_name => value } }`, the code default for a client on
+  that platform (an environment it doesn't list falls back to `default:`).
+  Used wherever the code default is, including a running rule that serves
+  nothing. Checked against `config.client_platforms` (never `unknown`) and
+  `forbidden_in:`. In the manifest as `platform_default` when declared;
+  `get_flag`'s `default` and `flags:list ENVS=` show it.
+- **`apply_at:`** (`:live` or `:launch`) on exposed flags: when a client
+  should apply a value. OFREP success entries carry
+  `"metadata": { "applyAt": ... }`; the manifest has `"apply_at"`; the
+  OpenFeature provider's `flag_metadata` has `"apply_at"`. Flags without it
+  are unchanged on the wire.
+- Conformance: `runtime/code_rules.json` (static rules and per-platform
+  defaults) and `wire/delivery_metadata.json` (`applyAt` metadata and
+  per-platform defaults on the wire); the fixture and manifest schemas take
+  the new members.
 
 ### Changed
 
@@ -113,6 +149,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Bucket.v2` returns nil. Postgres `btrim` removes only spaces by default;
   both twins now trim the same characters as `String#strip`. Keys with any
   other character are unaffected.
+
+### Compatibility
+
+- The manifest schema gains two optional flag members. The gem's reader
+  ignores unknown members, but a client check that validates against the
+  0.4.0 schema (which allows no unlisted members on a flag) refuses a
+  manifest that declares `platform_default` or `apply_at`; update its schema
+  copy before adopting either.
+- **For client-library maintainers:** `wire/delivery_metadata.json` is a
+  wire-scope fixture (an optional `metadata` member on OFREP success
+  entries), `runtime/code_rules.json` adds `registry.static_rules` and
+  `platform_default` to fixture declarations, and `manifest.schema.json`
+  gains `platform_default` and `apply_at` on flags. Update fixture runners
+  and schema copies before consuming a 0.5.0 manifest or fixture set.
 
 ## [0.4.0] - 2026-11-25
 

@@ -36,7 +36,8 @@ module StandardFlags
     # (:partial_failure) whose value still lists what was applied and what
     # wasn't.
     #
-    # Skipped, with a note: ENV-pinned flags, undeclared or tombstoned keys,
+    # Skipped, with a note: ENV-pinned flags, flags whose static rule takes
+    # precedence, undeclared or tombstoned keys,
     # flags with no audit history at T, and changes the operations don't
     # make (un-stopping a rule, clearing a percentage, changing a rule's
     # salt).
@@ -166,6 +167,7 @@ module StandardFlags
 
         definition = registry[key]
         return "undeclared flag" unless definition
+        return "static rule in code (precedence :over); skipped" if registry.static_rule(key)&.over?
 
         pin = EnvPin.scan(definition, StandardFlags.config.env_source).pin
         "pinned by #{pin.var}; skipped" if pin

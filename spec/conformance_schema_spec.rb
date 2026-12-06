@@ -32,6 +32,6 @@ RSpec.describe "conformance fixture schema" do
   it "keeps server-only behaviour out of the wire scope" do
     scopes = files.to_h { |file| [ File.basename(file), ConformanceRegistry.load(file).fetch("scope") ] }
     expect(scopes.select { |_, scope| scope == "wire" }.keys.sort)
-      .to eq(%w[client_state.json client_status.json delivery.json manifest_check.json version_ranges.json])
+      .to eq(%w[client_state.json client_status.json delivery.json delivery_metadata.json manifest_check.json version_ranges.json])
   end
 end

@@ -152,6 +152,32 @@
         },
         "final": {
           "$ref": "#/$defs/value"
+        },
+        "platform_default": {
+          "description": "Code defaults for clients on a platform, as declared: a value, or { environment => value } (environments it doesn't list use default). Present only when declared.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/value"
+              },
+              {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/value"
+                }
+              }
+            ]
+          }
+        },
+        "apply_at": {
+          "description": "When a client applies a received value: live (at once) or launch (at the next app launch). Present only when declared.",
+          "enum": [
+            "live",
+            "launch"
+          ]
         }
       },
       "additionalProperties": false,

@@ -4,8 +4,11 @@ module StandardFlags
     module Source
       module_function
 
-      def of(evaluation)
+      # `static:` says the flag's static rule is the rule that decides, so
+      # a rule's answer is "static_rule" rather than "runtime_rule".
+      def of(evaluation, static: false)
         if evaluation.source_env_var then "env_pin"
+        elsif static && (evaluation.rule_id || evaluation.error_code == ErrorCode::TARGETING_KEY_MISSING) then "static_rule"
         elsif evaluation.rule_id then "runtime_rule"
         elsif evaluation.reason == Reason::DISABLED then "guard"
         elsif evaluation.reason == Reason::ERROR then "error"
@@ -42,8 +45,9 @@ module StandardFlags
         {
           key: definition.key, kind: definition.kind, owner: definition.owner, description: definition.description,
           unit: definition.unit, values: definition.allowed_values.map { |value| Runtime.wire(value) },
-          value: Runtime.wire(evaluation.value), reason: evaluation.reason, source: Source.of(evaluation),
-          pinned: pin(definition),
+          value: Runtime.wire(evaluation.value), reason: evaluation.reason,
+          source: Source.of(evaluation, static: static_decides?(definition)), pinned: pin(definition),
+          static: static_summary(definition),
           rule: rule && { status: rule.status, revision: rule.lock_version, percentage_bps: rule.percentage_bps,
                           member_count: rule.member_count, dropped: Runtime.dropped_reason(rule.key) }
         }
@@ -79,10 +83,11 @@ module StandardFlags
         {
           key: definition.key, kind: definition.kind, owner: definition.owner, description: definition.description,
           unit: definition.unit, values: definition.allowed_values.map { |value| Runtime.wire(value) },
-          default: Runtime.wire(definition.default_for(registry.current_env)),
+          default: Runtime.wire(definition.default_for(registry.current_env, evaluation_context.client.platform)),
           evaluation: { unit_key: masked, value: Runtime.wire(evaluation.value), variant: evaluation.variant,
                         reason: evaluation.reason, error_code: evaluation.error_code, rule_id: evaluation.rule_id,
-                        source: Source.of(evaluation) },
+                        source: Source.of(evaluation, static: static_decides?(definition)) },
+          static: static_summary(definition),
           pinned: pin(definition),
           runtime_rules: Runtime.enabled?,
           rule: readable_rule(rule_for(definition.key)),

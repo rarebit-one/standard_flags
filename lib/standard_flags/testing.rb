@@ -73,6 +73,7 @@ module StandardFlags
       def rule(key, status: :running, percentage: nil, rollout: nil, variants: nil, fallthrough: nil, stop: nil,
                cohorts: nil, segments: nil, platforms: nil, versions: nil, builds: nil, salt: nil, hash_version: nil)
         definition = definition_for(key, nil)
+        refuse_static!(definition)
         conditions = { "segments" => segment_list(segments), "platforms" => platforms&.map(&:to_s),
                        "versions" => versions&.to_h { |platform, range| [ platform.to_s, range.to_s ] },
                        "builds" => builds&.to_h { |platform, range| [ platform.to_s, range.to_s ] } }.compact
@@ -91,6 +92,7 @@ module StandardFlags
       # there is none yet.
       def members(key, units, value: true, expires_at: nil)
         definition = definition_for(key, nil)
+        refuse_static!(definition)
         unit = unit_for(definition)
         value = cast(definition, value)
         rule(key) unless runtime_test_store.rule(definition.key)
@@ -126,6 +128,15 @@ module StandardFlags
       end
 
       private
+
+      # A test rule on a flag whose static rule has precedence :over would
+      # never serve, so the spec would pass or fail for the wrong reason.
+      def refuse_static!(definition)
+        return unless StandardFlags.registry.static_rule(definition.key)&.over?
+
+        raise ArgumentError, ":#{definition.key} has a static rule with precedence :over, so a test rule would never serve; " \
+                             "use with_flag, or declare the static rule with precedence: :under"
+      end
 
       def runtime_test_store
         @runtime_store ||= Runtime::MemoryStore.new

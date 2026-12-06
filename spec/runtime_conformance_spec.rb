@@ -18,6 +18,9 @@ RSpec.describe "runtime conformance fixtures" do
         attributes = flag.except("kind", "key").transform_keys(&:to_sym)
         public_send(flag.fetch("kind"), flag.fetch("key"), **attributes)
       end
+      Array(spec["static_rules"]).each do |rule|
+        static_rule rule.fetch("key"), **rule.except("key").transform_keys(&:to_sym)
+      end
     end
   end
 

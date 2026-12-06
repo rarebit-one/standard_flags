@@ -1,0 +1,437 @@
+{
+  "description": "Rules declared in code (static_rule) beside stored rules, and per-platform code defaults (platform_default:). A static rule is evaluated exactly as a stored rule; with precedence over (the default) it always decides, and with precedence under a stored rule that is running or stopped decides, else the static rule does. Its salt is the flag key unless the flag declares bucketing:. platform_default: replaces default: for a client on that platform; a per-environment value falls back to default: in environments it doesn't list. It applies wherever the code default does, including when a running rule serves nothing or a unit key is missing.",
+  "suite": "runtime",
+  "scope": "server",
+  "registry": {
+    "units": [
+      "account"
+    ],
+    "flags": [
+      {
+        "kind": "flag",
+        "key": "new_checkout",
+        "owner": "payments",
+        "remove_by": "2027-01-01",
+        "final": true,
+        "unit": "account"
+      },
+      {
+        "kind": "mode",
+        "key": "strict_gates",
+        "owner": "platform",
+        "preset": "sensor",
+        "unit": "account"
+      },
+      {
+        "kind": "kill_switch",
+        "key": "ai_assistant",
+        "owner": "assistant"
+      },
+      {
+        "kind": "flag",
+        "key": "home_tabs",
+        "owner": "mobile",
+        "remove_by": "2027-01-01",
+        "final": true,
+        "unit": "account",
+        "expose": {
+          "mobile": "homeTabs"
+        },
+        "platform_default": {
+          "ios": true,
+          "android": {
+            "staging": true
+          }
+        }
+      },
+      {
+        "kind": "mode",
+        "key": "sync_mode",
+        "owner": "mobile",
+        "preset": "shadow",
+        "expose": {
+          "mobile": "syncMode"
+        },
+        "default": "shadow",
+        "platform_default": {
+          "web": "off"
+        }
+      }
+    ],
+    "static_rules": [
+      {
+        "key": "new_checkout",
+        "status": "running",
+        "fallthrough_value": "on"
+      },
+      {
+        "key": "strict_gates",
+        "status": "running",
+        "fallthrough_value": "sensor",
+        "precedence": "under"
+      },
+      {
+        "key": "ai_assistant",
+        "status": "stopped",
+        "stop_value": "off"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "an over static rule serves with no stored rule",
+      "flag": "new_checkout",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        }
+      },
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "TARGETING_MATCH",
+        "rule_id": "fallthrough",
+        "error_code": null
+      }
+    },
+    {
+      "name": "an over static rule beats a running stored rule",
+      "flag": "new_checkout",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        }
+      },
+      "rules": [
+        {
+          "key": "new_checkout",
+          "status": "running",
+          "fallthrough_value": "off"
+        }
+      ],
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "TARGETING_MATCH",
+        "rule_id": "fallthrough",
+        "error_code": null
+      }
+    },
+    {
+      "name": "an under static rule serves with no stored rule",
+      "flag": "strict_gates",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        }
+      },
+      "expected": {
+        "value": "sensor",
+        "variant": "sensor",
+        "reason": "TARGETING_MATCH",
+        "rule_id": "fallthrough",
+        "error_code": null
+      }
+    },
+    {
+      "name": "a running stored rule beats an under static rule",
+      "flag": "strict_gates",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        }
+      },
+      "rules": [
+        {
+          "key": "strict_gates",
+          "status": "running",
+          "fallthrough_value": "on"
+        }
+      ],
+      "expected": {
+        "value": "on",
+        "variant": "on",
+        "reason": "TARGETING_MATCH",
+        "rule_id": "fallthrough",
+        "error_code": null
+      }
+    },
+    {
+      "name": "a stopped stored rule beats an under static rule",
+      "flag": "strict_gates",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        }
+      },
+      "rules": [
+        {
+          "key": "strict_gates",
+          "status": "stopped",
+          "stop_value": "off"
+        }
+      ],
+      "expected": {
+        "value": "off",
+        "variant": "off",
+        "reason": "STATIC",
+        "rule_id": "stopped",
+        "error_code": null
+      }
+    },
+    {
+      "name": "a paused stored rule hands back to an under static rule",
+      "flag": "strict_gates",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        }
+      },
+      "rules": [
+        {
+          "key": "strict_gates",
+          "status": "paused",
+          "fallthrough_value": "on"
+        }
+      ],
+      "expected": {
+        "value": "sensor",
+        "variant": "sensor",
+        "reason": "TARGETING_MATCH",
+        "rule_id": "fallthrough",
+        "error_code": null
+      }
+    },
+    {
+      "name": "a stopped static rule serves its stop value",
+      "flag": "ai_assistant",
+      "environment": "production",
+      "expected": {
+        "value": false,
+        "variant": "off",
+        "reason": "KILL_SWITCH",
+        "rule_id": "stopped",
+        "error_code": null
+      }
+    },
+    {
+      "name": "platform_default serves a client on that platform",
+      "flag": "home_tabs",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        },
+        "client": {
+          "platform": "ios",
+          "version": "2.0.0"
+        }
+      },
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "a platform without platform_default gets default",
+      "flag": "home_tabs",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        },
+        "client": {
+          "platform": "web"
+        }
+      },
+      "expected": {
+        "value": false,
+        "variant": "off",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "a context without a client gets default",
+      "flag": "home_tabs",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        }
+      },
+      "expected": {
+        "value": false,
+        "variant": "off",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "a per-environment platform_default serves in an environment it lists",
+      "flag": "home_tabs",
+      "environment": "staging",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        },
+        "client": {
+          "platform": "android",
+          "version": "1.0.0"
+        }
+      },
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "a per-environment platform_default falls back to default elsewhere",
+      "flag": "home_tabs",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        },
+        "client": {
+          "platform": "android",
+          "version": "1.0.0"
+        }
+      },
+      "expected": {
+        "value": false,
+        "variant": "off",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "an unknown platform gets default",
+      "flag": "home_tabs",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        },
+        "client": {
+          "platform": "unknown"
+        }
+      },
+      "expected": {
+        "value": false,
+        "variant": "off",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "platform_default serves when a running rule's conditions aren't met and it has no fallthrough",
+      "flag": "home_tabs",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_1"
+        },
+        "client": {
+          "platform": "ios",
+          "version": "2.0.0"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_tabs",
+          "status": "running",
+          "percentage_bps": 10000,
+          "conditions": {
+            "platforms": [
+              "android"
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "platform_default serves when a rule needs a unit key the context lacks",
+      "flag": "home_tabs",
+      "environment": "production",
+      "context": {
+        "client": {
+          "platform": "ios",
+          "version": "2.0.0"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_tabs",
+          "status": "running",
+          "percentage_bps": 10000
+        }
+      ],
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "ERROR",
+        "rule_id": null,
+        "error_code": "TARGETING_KEY_MISSING"
+      }
+    },
+    {
+      "name": "platform_default works for a mode",
+      "flag": "sync_mode",
+      "environment": "production",
+      "context": {
+        "client": {
+          "platform": "web"
+        }
+      },
+      "expected": {
+        "value": "off",
+        "variant": "off",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    },
+    {
+      "name": "a mode's default applies to other platforms",
+      "flag": "sync_mode",
+      "environment": "production",
+      "context": {
+        "client": {
+          "platform": "ios",
+          "version": "1.0.0"
+        }
+      },
+      "expected": {
+        "value": "shadow",
+        "variant": "shadow",
+        "reason": "DEFAULT",
+        "rule_id": null,
+        "error_code": null
+      }
+    }
+  ]
+}

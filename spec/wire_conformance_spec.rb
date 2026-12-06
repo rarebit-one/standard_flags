@@ -1,7 +1,8 @@
 require "spec_helper"
 require "json_schemer"
 
-# Runs conformance/wire: delivery.json (what the server tells a client),
+# Runs conformance/wire: delivery.json and delivery_metadata.json (what the
+# server tells a client),
 # client_state.json (what a client reads from it, through the reference
 # client in spec/support/helpers/client_state.rb), client_status.json (what
 # GET /client/status answers) and manifest_check.json (what
@@ -9,26 +10,28 @@ require "json_schemer"
 # Kotlin and TypeScript client libraries run the same files; see
 # conformance/README.md.
 RSpec.describe "wire conformance fixtures" do
-  describe "delivery.json" do
-    fixture = ConformanceRegistry.load(ConformanceRegistry.path("wire/delivery.json"))
+  %w[delivery.json delivery_metadata.json].each do |name|
+    describe name do
+      fixture = ConformanceRegistry.load(ConformanceRegistry.path("wire/#{name}"))
 
-    fixture.fetch("cases").each do |example|
-      it example.fetch("name") do
-        body = ConformanceRegistry.deliver(fixture, example)
-        expected = example.fetch("expected")
-
-        expect(body).to eq("flags" => expected.fetch("flags"), "metadata" => { "version" => expected.fetch("etag") })
-        json = JSON.generate(body)
-        fixture.fetch("never_on_wire").each { |secret| expect(json).not_to include(secret) }
-      end
-    end
-
-    it "pins the ETag relations it names" do
-      named = fixture.fetch("cases").to_h { |example| [ example.fetch("name"), example.fetch("expected").fetch("etag") ] }
       fixture.fetch("cases").each do |example|
-        etag = named.fetch(example.fetch("name"))
-        expect(etag).to eq(named.fetch(example["etag_same_as"])) if example["etag_same_as"]
-        Array(example["etag_differs_from"]).each { |other| expect(etag).not_to eq(named.fetch(other)) }
+        it example.fetch("name") do
+          body = ConformanceRegistry.deliver(fixture, example)
+          expected = example.fetch("expected")
+
+          expect(body).to eq("flags" => expected.fetch("flags"), "metadata" => { "version" => expected.fetch("etag") })
+          json = JSON.generate(body)
+          fixture.fetch("never_on_wire").each { |secret| expect(json).not_to include(secret) }
+        end
+      end
+
+      it "pins the ETag relations it names" do
+        named = fixture.fetch("cases").to_h { |example| [ example.fetch("name"), example.fetch("expected").fetch("etag") ] }
+        fixture.fetch("cases").each do |example|
+          etag = named.fetch(example.fetch("name"))
+          expect(etag).to eq(named.fetch(example["etag_same_as"])) if example["etag_same_as"]
+          Array(example["etag_differs_from"]).each { |other| expect(etag).not_to eq(named.fetch(other)) }
+        end
       end
     end
   end

@@ -276,6 +276,18 @@ module StandardFlags
         loaded&.rules&.find { |rule| rule.key == key.to_sym }
       end
 
+      # The flag's static rule (see StandardFlags::StaticRule), or nil:
+      # status, precedence and whether it decides now.
+      def static_summary(definition)
+        static = registry.static_rule(definition.key)
+        static && { status: static.rule.status, precedence: static.precedence, serving: static_decides?(definition) }
+      end
+
+      def static_decides?(definition)
+        static = registry.static_rule(definition.key)
+        !static.nil? && Runtime.effective_rule(registry, definition.key).equal?(static.rule)
+      end
+
       def rule_state(rule)
         rule && rule.audit_state.merge(revision: rule.lock_version, last_evaluated_at: rule.last_evaluated_at)
       end
