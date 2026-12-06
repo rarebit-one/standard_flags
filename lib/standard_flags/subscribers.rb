@@ -14,6 +14,8 @@ module StandardFlags
   # * runtime_stale.standard_flags         — a runtime refresh failed; the
   #                                          last good rules keep serving
   # * rule_invalid.standard_flags          — a stored rule its flag can't serve
+  # * rule_dropped.standard_flags          — config.rule_filter dropped a
+  #                                          stored rule at load
   # * targeting_key_missing.standard_flags — a rule needs a unit key the
   #                                          context doesn't have
   # * client_invalid.standard_flags        — a client header that didn't

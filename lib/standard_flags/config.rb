@@ -72,6 +72,28 @@ module StandardFlags
     # on `key` (a flag key Symbol, or "cohort:<key>"). The default allows
     # StandardFlags::Actor.system actors and nobody else.
     attr_reader :authorize
+    # Value-aware write policy: `call(change)` runs inside every write's
+    # transaction, after the change is made and before its audit row, with
+    # a StandardFlags::Operations::Change (the operation, the flag or
+    # cohort, the actor, and the state before and after). Return nil or
+    # true to allow; false, a message String or an Array of messages to
+    # refuse. A refusal (or a hook that raises, which is also reported)
+    # rolls the write back with no audit row and fails it with :refused.
+    # nil (the default) checks nothing.
+    attr_reader :validate_write
+    # Read-time policy: `call(rule, definition)` runs for each stored rule
+    # whenever the rules load. Return nil or true to keep the rule; false or
+    # a message String to drop it, so the flag serves as if no rule were
+    # stored. A filter that raises drops the rule too. Dropped rules are
+    # health check and diagnostics warnings. `definition` is nil for a rule
+    # whose flag is not declared. nil (the default) keeps every rule.
+    attr_reader :rule_filter
+    # When true, flag audit rows are written inside the flag's transaction
+    # even when standard_audit is configured to write from a job
+    # (`config.async`): the gem wraps its audit write in
+    # `StandardAudit.batch`, which inserts the row as the block ends. Off by
+    # default (rows are written as standard_audit is configured).
+    attr_accessor :synchronous_audit
     # `call` returns the actor for an operation called without `actor:`.
     # Defaults to `Current.user` when the app defines Current with a `user`.
     attr_reader :actor_resolver
@@ -131,6 +153,9 @@ module StandardFlags
       @error_reporter = nil
       @authorize = DEFAULT_AUTHORIZE
       @actor_resolver = DEFAULT_ACTOR_RESOLVER
+      @validate_write = nil
+      @rule_filter = nil
+      @synchronous_audit = false
       @max_members = 10_000
       @max_keys_per_operation = 1_000
       @max_cohorts_per_rule = 20
@@ -172,6 +197,18 @@ module StandardFlags
       raise ArgumentError, "authorize must respond to call(actor, scope, key)" unless policy.respond_to?(:call)
 
       @authorize = policy
+    end
+
+    def validate_write=(hook)
+      raise ArgumentError, "validate_write must respond to call(change)" unless hook.nil? || hook.respond_to?(:call)
+
+      @validate_write = hook
+    end
+
+    def rule_filter=(filter)
+      raise ArgumentError, "rule_filter must respond to call(rule, definition)" unless filter.nil? || filter.respond_to?(:call)
+
+      @rule_filter = filter
     end
 
     def actor_resolver=(resolver)

@@ -1,5 +1,6 @@
 require "standard_flags/operations/failure"
 require "standard_flags/operations/validation"
+require "standard_flags/operations/change"
 require "standard_flags/operations/audit"
 require "standard_flags/operations/base"
 require "standard_flags/operations/rules"

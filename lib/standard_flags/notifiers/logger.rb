@@ -38,6 +38,7 @@ module StandardFlags
           [ :debug, "loaded runtime rules at revision #{payload[:revision]} (#{payload[:rules]} rules)" ]
         when "rule_invalid"
           [ :warn, "runtime rule for :#{payload[:key]} #{payload[:error]}; serving its fail value" ]
+        when "rule_dropped" then [ :warn, Runtime::RuleFilter.message(payload[:key], payload[:reason]) ]
         when "report_registry_full"
           [ :warn, "report registry full (#{payload[:limit]} entries); new warnings are no longer reported in this process" ]
         when "client_invalid"

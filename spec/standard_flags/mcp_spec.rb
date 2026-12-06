@@ -108,7 +108,8 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
                                                               "label" => "Pinned by environment (STANDARD_FLAGS_GLOBAL_BANNER)" })
       expect(flags["new_checkout"]).to include("kind" => "flag", "owner" => "payments", "unit" => "account",
                                                "values" => %w[on off], "pinned" => nil,
-                                               "rule" => { "status" => "running", "revision" => 0, "percentage_bps" => 500, "member_count" => 0 })
+                                               "rule" => { "status" => "running", "revision" => 0, "percentage_bps" => 500, "member_count" => 0,
+                                                            "dropped" => nil })
       expect(flags["strict_gates"]).to include("values" => %w[off sensor on], "source" => "code_default", "rule" => nil)
       expect(JSON.parse(JSON.generate(result))).to eq(result)
     end

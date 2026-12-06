@@ -140,8 +140,15 @@ module StandardFlags
         scan: scan,
         forbidden_pin: forbidden_pin(definition, scan, environment)
       }
-      row[:rule_status] = Runtime.snapshot.rule(definition.key)&.status if Runtime.enabled?
+      row[:rule_status] = rule_status(definition.key) if Runtime.enabled?
       row
+    end
+
+    # The stored rule's status, "dropped" when config.rule_filter left it
+    # out, or nil.
+    def rule_status(key)
+      snapshot = Runtime.snapshot
+      snapshot.dropped.key?(key) ? "dropped" : snapshot.rule(key)&.status
     end
 
     # The variable pinning a `forbidden_in` flag on here, if any.

@@ -21,6 +21,11 @@ module StandardFlags
     # (A failure standard_audit's subscriber swallows before reaching the
     # database leaves nothing to detect; it reports those itself.)
     #
+    # With `config.synchronous_audit` and standard_audit writing rows from a
+    # job (its `config.async`), the write runs inside `StandardAudit.batch`,
+    # whose buffer is inserted as the block ends: in the savepoint, so the
+    # row commits or rolls back with the change.
+    #
     # Once the change has committed (`announce`), never while its locks are
     # held:
     #
@@ -43,10 +48,10 @@ module StandardFlags
       # Inside the write. Returns true when it published the event.
       def record(tx, event, payload)
         if direct?(event)
-          isolated(tx, event) { write(event, payload) }
+          isolated(tx, event) { synchronously { write(event, payload) } }
           false
         elsif subscribed?(event)
-          isolated(tx, event) { ActiveSupport::Notifications.instrument(event, payload) }
+          isolated(tx, event) { synchronously { ActiveSupport::Notifications.instrument(event, payload) } }
           true
         else
           false
@@ -66,12 +71,12 @@ module StandardFlags
 
         if subscribed?(event)
           begin
-            ActiveSupport::Notifications.instrument(event, payload)
+            synchronously { ActiveSupport::Notifications.instrument(event, payload) }
           rescue StandardError => e
             Reporting.report(Error.new("the audit row for #{event} was not written (#{e.class})"), event: event)
           end
         else
-          write(event, payload) if direct?(event)
+          synchronously { write(event, payload) } if direct?(event)
           Reporting.publish(event, payload)
         end
       end
@@ -83,19 +88,22 @@ module StandardFlags
       # `audit_ref`, and when standard_audit's AuditLog is loaded it is read
       # back inside the same write, which catches a failure swallowed before
       # the database (and a row batched for later). `config.async` writes
-      # the row from a job, so it can never be confirmed: refused.
+      # the row from a job, so it can never be confirmed: refused, unless
+      # `config.synchronous_audit` writes it here instead.
       def record_read!(event, payload)
-        if ::StandardAudit.config.respond_to?(:async) && ::StandardAudit.config.async
+        if async? && !synchronous?
           raise Failure.new(:audit_failed, "standard_audit writes audit rows from a job (config.async), so this one can't be confirmed")
         end
 
         payload = payload.merge(audit_ref: SecureRandom.uuid)
         subscribed = subscribed?(event)
         in_savepoint do
-          if subscribed
-            ActiveSupport::Notifications.instrument(event, payload)
-          else
-            writer.new.write(event, actor: payload[:actor], metadata: payload.except(:actor))
+          synchronously do
+            if subscribed
+              ActiveSupport::Notifications.instrument(event, payload)
+            else
+              writer.new.write(event, actor: payload[:actor], metadata: payload.except(:actor))
+            end
           end
           confirm!(event, payload[:audit_ref])
         end
@@ -152,6 +160,44 @@ module StandardFlags
 
         config = ::StandardAudit.config
         !(config.respond_to?(:enabled) && !config.enabled)
+      end
+
+      # Whether standard_audit writes rows from a job.
+      def async?
+        config = ::StandardAudit.config
+        config.respond_to?(:async) && config.async ? true : false
+      end
+
+      # standard_audit buffers every write path (its notification subscriber
+      # included) into `batch` from this version.
+      BATCH_VERSION = Gem::Version.new("0.12.0")
+
+      # Whether this process writes rows inside its own transaction although
+      # standard_audit is async: `config.synchronous_audit`, through
+      # `StandardAudit.batch`. On a standard_audit older than 0.12.0 the
+      # rows are written from a job, and that is reported once.
+      def synchronous?
+        return false unless StandardFlags.config.synchronous_audit && enabled? && async?
+        return true if batch_supported?
+
+        Reporting.once(:synchronous_audit) do
+          Reporting.report(Error.new("config.synchronous_audit needs standard_audit #{BATCH_VERSION} or later; " \
+                                     "audit rows are written from a job"))
+        end
+        false
+      end
+
+      def batch_supported?
+        return false unless ::StandardAudit.respond_to?(:batch) && defined?(::StandardAudit::VERSION)
+
+        Gem::Version.new(::StandardAudit::VERSION.to_s) >= BATCH_VERSION
+      rescue ArgumentError
+        false
+      end
+
+      # Runs the block in StandardAudit.batch when synchronous?, else as it is.
+      def synchronously(&block)
+        synchronous? ? ::StandardAudit.batch(&block) : yield
       end
 
       def raise_on_write_error?

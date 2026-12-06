@@ -28,6 +28,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `runtime/rules.json` and `operations/write_path.json` cover the hash
   version 1 rule below. The Postgres job checks `sql_v1` against `v1` for
   every v1 vector, and `sql_predicate` against Ruby for both versions.
+- **Write policy.** `config.validate_write = ->(change) { ... }` runs inside
+  every write's transaction (every operation, and each of Restore's
+  writes), after the change is made and before its audit row, with a
+  `StandardFlags::Operations::Change`: the operation, event, flag or
+  cohort, definition, actor, reason, the state before and after (as in the
+  audit row), details (member counts, `started:`, ...), and `values`, every
+  value the rule can serve after the change (including the `"on"` an on/off
+  flag's percentage serves without a rollout value). Return nil, true or
+  `[]` to allow; false, a message or an Array of messages to refuse. Any
+  other answer refuses and is reported once as a malformed verdict. A
+  refusal, or a hook that raises (also reported), rolls the write back with
+  no audit row and no event and fails it with the new code `:refused`. It
+  gates Restore's writes too (`change.operation == "restore"` lets them
+  through). Off (nil) by default.
+- **Policy on stored rules.** `config.rule_filter = ->(rule, definition) { ... }`
+  checks each stored rule as the rules load. Only nil or true keeps it;
+  false, a message, or any other (malformed, reported once) answer drops
+  it: its flag serves as if no rule were stored, it is listed in
+  `Diagnostics.report[:runtime][:dropped]` (the flag's `rule_status` is
+  `"dropped"`; the MCP tools' rule summaries carry `dropped:`, and
+  `flags:show` and `flags:stale` say so), the health check warns, and
+  `rule_dropped.standard_flags` is emitted once per flag and reason. A
+  filter that raises is reported once and drops the rule, except for a kill
+  switch, whose stored rule is kept (fail open) with a health warning.
+  Writes are not filtered. Off (nil) by default.
+- **`Restore` takes `actor:`**, recorded on each restored row instead of
+  `Actor.system("restore")` (still the default). A named actor goes through
+  `config.authorize` (`flags:write` per target). `flags:restore ACTOR=name`
+  records `Actor.system("restore:name")`.
+- **`config.synchronous_audit`.** With standard_audit writing rows from a job
+  (`config.async`), writes the gem's own audit rows inside the flag change's
+  transaction through `StandardAudit.batch`, so the row commits or rolls
+  back with the change. It also lets a fail-closed reveal confirm its row
+  while standard_audit is async. Needs standard_audit 0.12.0 or later; on an
+  older one the rows go to the job as before, reported once. Off by
+  default.
 
 ### Changed
 

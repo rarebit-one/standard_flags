@@ -19,7 +19,8 @@ module StandardFlags
     #    validate (:invalid, :limit_exceeded); save, keeping member_count and
     #    full_since in step; check the whole rule again if it is running, so
     #    no edit leaves one the read path can't serve; increment the state
-    #    revision; write the audit row (Audit.record).
+    #    revision; ask `config.validate_write` (:refused, rolled back); write
+    #    the audit row (Audit.record).
     # 5. Once the write has committed: expire the process cache, clear the
     #    unit of work's memo, and publish (Audit.announce). Inside a host
     #    transaction that is when the host commits.
@@ -236,12 +237,25 @@ module StandardFlags
                                            "not #{@expected_revision}; reload and try again")
       end
 
-      # Records the audit row now, inside the write, and queues the
-      # announcement for after the commit.
+      # Asks `config.validate_write` about the change (a refusal raises, so
+      # the write rolls back with no audit row), then records the audit row
+      # now, inside the write, and queues the announcement for after the
+      # commit.
       def publish(event, payload)
         payload = { actor: actor.is_a?(Actor) ? nil : actor, actor_label: Actor.label(actor), reason: @reason }.merge(payload)
+        WritePolicy.check!(proposed_change(event, payload))
         published = Audit.record(tx, event, payload)
         @announcements << -> { Audit.announce(event, payload, published: published) }
+      end
+
+      # The proposed write, for config.validate_write. AttachCohort and
+      # DetachCohort keep `cohort:` in its details.
+      def proposed_change(event, payload)
+        common = %i[actor actor_label reason key before after revision store_revision]
+        common << :cohort if @cohort_key
+        Change.new(operation: self.class.operation_name, event: event, key: @key, cohort: @cohort_key,
+                   definition: definition, actor: actor, reason: @reason, before: payload[:before],
+                   after: payload[:after], details: payload.except(*common))
       end
 
       # Runs once the write has committed. Never raises: the change is in.

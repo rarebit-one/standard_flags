@@ -45,7 +45,7 @@ module StandardFlags
           value: Runtime.wire(evaluation.value), reason: evaluation.reason, source: Source.of(evaluation),
           pinned: pin(definition),
           rule: rule && { status: rule.status, revision: rule.lock_version, percentage_bps: rule.percentage_bps,
-                          member_count: rule.member_count }
+                          member_count: rule.member_count, dropped: Runtime.dropped_reason(rule.key) }
         }
       end
     end
@@ -138,7 +138,7 @@ module StandardFlags
         cohorts, hidden = Array(state[:cohorts]).partition do |attachment|
           attachment.is_a?(Hash) && allowed?("flags:read", "cohort:#{attachment['cohort']}")
         end
-        state.merge(cohorts: cohorts, hidden_cohorts: hidden.size)
+        state.merge(cohorts: cohorts, hidden_cohorts: hidden.size, dropped: Runtime.dropped_reason(rule.key))
       end
 
       def unit_key(definition, given)
