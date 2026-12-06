@@ -22,13 +22,13 @@ versions passed outside SemVer).
 | File | Suite | Scope | In → out |
 |---|---|---|---|
 | `resolution.json`, `guards_and_errors.json`, `legacy_env.json`, `permanent_flags.json` | `evaluation` | server | registry, environment, env vars → value, variant, reason, error code, deciding variable |
-| `runtime/*.json` | `runtime` | server | stored rule, cohorts, memberships, context → evaluation and `rule_id` |
+| `runtime/*.json` | `runtime` | server | stored rule, cohorts, memberships, context → evaluation and `rule_id`. `runtime/code_rules.json` adds rules declared in code (`registry.static_rules`, each with a `precedence`) and per-platform code defaults (`platform_default`). |
 | `operations/write_path.json` | `operations` | server | operations applied in order → evaluations |
 | `bucket_vectors.json` | `bucket_vectors` | server | salt, unit key, decision → bucket |
 | `bucket_layouts.json` | `bucket_layouts` | server | version, salt, unit key, decision, ordered weights → bucket, value |
 | `versions/version_ranges.json` | `version_ranges` | wire | version or build, neutral range → matched |
 | `versions/legacy_ranges.json` | `legacy_ranges` | server | RubyGems range stored by 0.2.x → neutral translation; version → matched (as Gem::Requirement) |
-| `wire/delivery.json` | `delivery` | wire | registry, context, client → OFREP entries and ETag |
+| `wire/delivery.json`, `wire/delivery_metadata.json` | `delivery` | wire | registry, context, client → OFREP entries and ETag |
 | `wire/client_state.json` | `client_state` | wire | OFREP payloads → what client code reads |
 | `wire/client_status.json` | `client_status` | wire | recognised platforms, client registry, X-Client-* header values, today → `/client/status` payload |
 | `upgrade/client_status_server.json` | `client_status` | server | the same, plus ENV pins and store lookups |
@@ -47,7 +47,9 @@ The rules:
 - **Entries.** One entry per wire name of every flag exposed to the audience,
   aliases included. Every alias carries the same evaluation. Entries are
   ordered by `key`, which is the wire name, never the flag key.
-- **Success entry.** `{ "key", "value", "reason", "variant" }`. `value` is a
+- **Success entry.** `{ "key", "value", "reason", "variant" }`, plus
+  `"metadata": { "applyAt": "live" | "launch" }` for a flag that declares
+  `apply_at:` (`delivery_metadata.json`), and no `metadata` member otherwise. `value` is a
   boolean, or a string for modes and experiments. `reason` is one of STATIC,
   DEFAULT, TARGETING_MATCH, SPLIT, DISABLED, ENV_PIN or KILL_SWITCH.
   KILL_SWITCH is how a client tells "temporarily unavailable" from "not

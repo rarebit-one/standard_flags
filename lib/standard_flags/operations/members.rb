@@ -149,6 +149,7 @@ module StandardFlags
     # rows are kept, marked removed_at, until `flags:purge` deletes them
     # after `config.membership_retention`.
     class RemoveMembers < MembershipOperation
+      shadowed_ok true
       VERB = :members_removed
       arguments required: %i[keys], optional: %i[unit normalized]
 

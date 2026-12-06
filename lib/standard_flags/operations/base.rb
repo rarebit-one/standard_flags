@@ -10,8 +10,10 @@ module StandardFlags
     # 2. Authorise through `config.authorize.call(actor, scope, key)`
     #    (:unauthorized).
     # 3. Refuse unknown (:unknown_flag) and tombstoned (:tombstoned_flag)
-    #    keys, and flags an ENV pin decides (:pinned_by_env; the error names
-    #    the variable, never its value).
+    #    keys, flags whose static rule takes precedence (:static_rule; Pause,
+    #    Stop and RemoveMembers still go through, to clear it down), and
+    #    flags an ENV pin decides (:pinned_by_env; the error names the
+    #    variable, never its value).
     # 4. In one store write: create the rule on first use (salt and hash
     #    version from the flag's `bucketing:`, else a random salt and v2) and
     #    lock it, then the cohorts it needs (by id); check
@@ -59,6 +61,14 @@ module StandardFlags
 
         def optional_arguments
           @optional || []
+        end
+
+        # Whether the operation may change a flag whose static rule has
+        # precedence :over (whose stored rule never serves): only those that
+        # can clear a shadowed rule down (Pause, Stop, RemoveMembers).
+        def shadowed_ok(value = nil)
+          @shadowed_ok = value unless value.nil?
+          @shadowed_ok || false
         end
 
         # The operation's name in errors and reports: "ramp", "add_members".
@@ -179,6 +189,10 @@ module StandardFlags
         end
         @definition = registry[@key]
         raise Failure.new(:unknown_flag, "unknown flag :#{@key}") unless @definition
+        if registry.static_rule(@key)&.over? && !self.class.shadowed_ok
+          raise Failure.new(:static_rule, "flag :#{@key} has a static rule in code (precedence :over), so a stored rule " \
+                                          "would never serve; change it in config/flags.rb")
+        end
 
         pin = EnvPin.scan(@definition, StandardFlags.config.env_source).pin
         return unless pin
@@ -225,7 +239,13 @@ module StandardFlags
         []
       end
 
+      # A static rule's salt and hash version when the flag has one, so a
+      # stored rule taking over from it buckets every unit the same way;
+      # else the flag's `bucketing:`, else a random salt and version 2.
       def bucketing
+        static = registry.static_rule(@key)&.rule
+        return { salt: static.salt, hash_version: static.hash_version } if static
+
         declared = definition.bucketing
         { salt: declared&.salt || SecureRandom.hex(16), hash_version: declared&.version || 2 }
       end

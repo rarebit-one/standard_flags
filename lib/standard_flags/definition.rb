@@ -17,7 +17,7 @@ module StandardFlags
     }.freeze
 
     COMMON_ATTRIBUTES = %i[owner description default env env_legacy_until inverted forbidden_in fail expose
-                           min_client unit].freeze
+                           min_client unit platform_default apply_at].freeze
     ATTRIBUTES = {
       flag: COMMON_ATTRIBUTES + %i[remove_by final permanent bucketing],
       kill_switch: COMMON_ATTRIBUTES,
@@ -30,6 +30,10 @@ module StandardFlags
     ENV_VAR_FORMAT = /\A[A-Z][A-Z0-9_]*\z/
     WIRE_FORMAT = /\A[A-Za-z][A-Za-z0-9_]*\z/
     HASH_VERSIONS = [ 1, 2 ].freeze
+    # When a client applies a value it receives: `:live` as soon as it
+    # arrives, `:launch` at the next app launch (a value that rebuilds
+    # navigation, say). Metadata for clients; the server serves the same.
+    APPLY_AT = %i[live launch].freeze
 
     # Attributes removed in 0.4.0. Declaring one raises ArgumentError naming
     # the replacement rather than the generic unknown-attribute error.
@@ -42,7 +46,7 @@ module StandardFlags
 
     attr_reader :key, :kind, :owner, :description, :env, :inverted, :forbidden_in,
                 :expose, :exposure, :min_client, :unit, :remove_by, :final, :values, :variants, :permanent,
-                :bucketing, :until_clients, :env_legacy_until
+                :bucketing, :until_clients, :env_legacy_until, :apply_at
 
     def initialize(kind, key, attributes)
       @kind = kind.to_sym
@@ -101,17 +105,27 @@ module StandardFlags
       end
     end
 
-    def default_for(env_name)
-      return kind_default if @default.nil?
-      return @default unless @default.is_a?(Hash)
+    # The code default in `env_name`, for a client on `platform` when
+    # given: its `platform_default:`, where one is declared (a per-environment
+    # Hash falls back to `default:` for environments it doesn't list), else
+    # `default:`.
+    def default_for(env_name, platform = nil)
+      declared = platform && @platform_default[platform.to_s]
+      return pick_default(@default, env_name) { kind_default } if declared.nil?
 
-      @default.fetch(env_name.to_s) { kind_default }
+      pick_default(declared, env_name) { default_for(env_name) }
     end
 
     # The declared default as written (scalar or per-environment Hash with
     # String keys), for the manifest.
     def declared_default
       @default
+    end
+
+    # `{ "platform" => scalar or { "env" => value } }`, as declared; empty
+    # without `platform_default:`.
+    def platform_default
+      @platform_default
     end
 
     # The value returned when evaluation raises. Kill switches fail open.
@@ -250,6 +264,15 @@ module StandardFlags
       @final = attributes.key?(:final) ? coerce(attributes[:final], :final) : nil
       @permanent = attributes.fetch(:permanent, false)
       @bucketing = normalize_bucketing(attributes[:bucketing])
+      @platform_default = normalize_platform_default(attributes[:platform_default])
+      @apply_at = normalize_apply_at(attributes[:apply_at])
+    end
+
+    def pick_default(declared, env_name)
+      return yield if declared.nil?
+      return declared unless declared.is_a?(Hash)
+
+      declared.fetch(env_name.to_s) { yield }
     end
 
     def validate!
@@ -294,9 +317,14 @@ module StandardFlags
 
     def validate_forbidden_in!
       forbidden_in.each do |env_name|
-        next if default_for(env_name) == off_value
+        fail!("defaults to #{default_for(env_name).inspect} in #{env_name}, where it is forbidden_in:") unless default_for(env_name) == off_value
 
-        fail!("defaults to #{default_for(env_name).inspect} in #{env_name}, where it is forbidden_in:")
+        @platform_default.each_key do |platform|
+          value = default_for(env_name, platform)
+          next if value == off_value
+
+          fail!("platform_default: defaults to #{value.inspect} for #{platform} in #{env_name}, where it is forbidden_in:")
+        end
       end
     end
 
@@ -384,6 +412,38 @@ module StandardFlags
       fail!("until_clients: must be a Hash of platform => version") unless until_clients.is_a?(Hash)
 
       Definition.client_versions(until_clients) { |message| fail!("until_clients: #{message}") }
+    end
+
+    # `{ "platform" => value or { "env" => value } }`: code defaults for
+    # clients on a platform. Only for a flag with expose:; platforms must be
+    # in `config.client_platforms`.
+    def normalize_platform_default(platform_default)
+      return {}.freeze if platform_default.nil?
+      fail!("platform_default: must be a Hash of platform => value") unless platform_default.is_a?(Hash) && !platform_default.empty?
+      fail!("platform_default: only applies to a flag with expose:") if @exposure.empty?
+
+      platforms = StandardFlags.config.client_platforms.map { |name| name.to_s.downcase } - [ Client::UNKNOWN_PLATFORM ]
+      platform_default.to_h do |platform, value|
+        name = platform.to_s.downcase
+        fail!("platform_default: platform #{platform.inspect} is not one of config.client_platforms #{platforms.inspect}") unless platforms.include?(name)
+        if value.is_a?(Hash)
+          fail!("platform_default: for #{name} lists no environments") if value.empty?
+          value = value.to_h { |env_name, env_value| [ env_name.to_s, coerce(env_value, :platform_default) ] }.freeze
+        else
+          value = coerce(value, :platform_default)
+        end
+        [ name.freeze, value ]
+      end.freeze
+    end
+
+    def normalize_apply_at(apply_at)
+      return nil if apply_at.nil?
+      fail!("apply_at: only applies to a flag with expose:") if @exposure.empty?
+
+      value = apply_at.respond_to?(:to_sym) ? apply_at.to_sym : apply_at
+      fail!("apply_at: must be one of #{APPLY_AT.inspect}") unless APPLY_AT.include?(value)
+
+      value
     end
 
     # Casts a declared value to this kind's type, raising for anything outside

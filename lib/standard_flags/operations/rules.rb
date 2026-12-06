@@ -26,6 +26,7 @@ module StandardFlags
     # Running → paused. A paused rule keeps its settings, so Start resumes
     # it, and serves the code default meanwhile.
     class Pause < Base
+      shadowed_ok true
       arguments
 
       private
@@ -43,6 +44,7 @@ module StandardFlags
     # → stopped, serving `serve:` to everyone (the winner, or the flag's
     # `final:`) until the code drops the flag.
     class Stop < Base
+      shadowed_ok true
       arguments required: %i[serve]
 
       private

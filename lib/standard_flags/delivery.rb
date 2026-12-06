@@ -20,7 +20,9 @@ module StandardFlags
   #   client (`serve:`, through `until:` in UTC, below `until_clients:`),
   #   with reason STATIC.
   #
-  # An entry is `{ "key", "value", "variant", "reason" }`, or, for a flag
+  # An entry is `{ "key", "value", "variant", "reason" }` (plus
+  # `"metadata": { "applyAt": "launch" }` for a flag declaring `apply_at:`),
+  # or, for a flag
   # whose evaluation failed, `{ "key", "errorCode", "errorDetails" }` (OFREP's
   # evaluationFailure), so the client uses its code default; one bad flag
   # never breaks the rest. Reasons are the gem's (KILL_SWITCH and ENV_PIN
@@ -41,9 +43,13 @@ module StandardFlags
     ERROR_DETAILS = "the flag could not be evaluated; use the code default".freeze
 
     # One OFREP evaluation entry.
-    Entry = Data.define(:key, :value, :variant, :reason, :error_code, :error_details) do
-      def self.evaluated(key, value, variant, reason)
-        new(key: key, value: value, variant: variant, reason: reason, error_code: nil, error_details: nil)
+    Entry = Data.define(:key, :value, :variant, :reason, :error_code, :error_details, :metadata) do
+      def initialize(metadata: nil, **attributes)
+        super
+      end
+
+      def self.evaluated(key, value, variant, reason, metadata: nil)
+        new(key: key, value: value, variant: variant, reason: reason, error_code: nil, error_details: nil, metadata: metadata)
       end
 
       def self.failed(key, error_code)
@@ -59,7 +65,8 @@ module StandardFlags
       def to_h
         return { "key" => key, "errorCode" => error_code, "errorDetails" => error_details } if error?
 
-        { "key" => key, "value" => value, "reason" => reason, "variant" => variant }
+        entry = { "key" => key, "value" => value, "reason" => reason, "variant" => variant }
+        metadata ? entry.merge("metadata" => metadata) : entry
       end
     end
 
@@ -158,7 +165,12 @@ module StandardFlags
 
       value = evaluation.value
       value = value.to_s unless definition.boolean?
-      Entry.evaluated(wire, value, evaluation.variant, evaluation.reason)
+      Entry.evaluated(wire, value, evaluation.variant, evaluation.reason, metadata: metadata(definition))
+    end
+
+    # OFREP flag metadata: `applyAt` when the flag declares `apply_at:`.
+    def metadata(definition)
+      { "applyAt" => definition.apply_at.to_s } if definition.apply_at
     end
 
     def static_variant(value)

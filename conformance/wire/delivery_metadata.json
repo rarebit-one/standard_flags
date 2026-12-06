@@ -1,0 +1,139 @@
+{
+  "description": "Delivery metadata and per-platform code defaults. A flag that declares apply_at: carries OFREP flag metadata {\"applyAt\": \"live\" | \"launch\"} on its success entries, telling the client when to apply the value (at once, or at the next app launch); other flags carry no metadata member. A flag with platform_default: serves that platform's code default to a client on it. Entries, ordering and the etag follow delivery.json; the metadata member is part of the entry, so it is hashed into the etag.",
+  "suite": "delivery",
+  "scope": "wire",
+  "environment": "production",
+  "today": "2026-12-01",
+  "never_on_wire": [
+    "new_tabs",
+    "sync_mode",
+    "apply_at",
+    "platform_default",
+    "acct_a"
+  ],
+  "registry": {
+    "units": [
+      "account"
+    ],
+    "flags": [
+      {
+        "kind": "kill_switch",
+        "key": "ai",
+        "owner": "assistant",
+        "expose": {
+          "mobile": "chatEnabled"
+        },
+        "apply_at": "live"
+      },
+      {
+        "kind": "flag",
+        "key": "new_tabs",
+        "owner": "mobile",
+        "remove_by": "2027-01-01",
+        "final": true,
+        "expose": {
+          "mobile": "newTabs"
+        },
+        "apply_at": "launch",
+        "platform_default": {
+          "ios": true
+        }
+      },
+      {
+        "kind": "mode",
+        "key": "sync_mode",
+        "owner": "mobile",
+        "preset": "sensor",
+        "expose": {
+          "mobile": "syncMode"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "an iOS client gets its platform default, and applyAt where declared",
+      "audience": "mobile",
+      "context": {
+        "units": {
+          "account": "acct_a"
+        },
+        "client": {
+          "platform": "ios",
+          "version": "2.0.0"
+        }
+      },
+      "expected": {
+        "flags": [
+          {
+            "key": "chatEnabled",
+            "value": true,
+            "reason": "DEFAULT",
+            "variant": "on",
+            "metadata": {
+              "applyAt": "live"
+            }
+          },
+          {
+            "key": "newTabs",
+            "value": true,
+            "reason": "DEFAULT",
+            "variant": "on",
+            "metadata": {
+              "applyAt": "launch"
+            }
+          },
+          {
+            "key": "syncMode",
+            "value": "off",
+            "reason": "DEFAULT",
+            "variant": "off"
+          }
+        ],
+        "etag": "a047ec5dc7dc804c12a31c156b7b977bfdbe9ac369bd37b1c1bb1eb4ed8def19"
+      }
+    },
+    {
+      "name": "an Android client gets the flag's default, with the same metadata",
+      "audience": "mobile",
+      "context": {
+        "units": {
+          "account": "acct_a"
+        },
+        "client": {
+          "platform": "android",
+          "version": "2.0.0"
+        }
+      },
+      "expected": {
+        "flags": [
+          {
+            "key": "chatEnabled",
+            "value": true,
+            "reason": "DEFAULT",
+            "variant": "on",
+            "metadata": {
+              "applyAt": "live"
+            }
+          },
+          {
+            "key": "newTabs",
+            "value": false,
+            "reason": "DEFAULT",
+            "variant": "off",
+            "metadata": {
+              "applyAt": "launch"
+            }
+          },
+          {
+            "key": "syncMode",
+            "value": "off",
+            "reason": "DEFAULT",
+            "variant": "off"
+          }
+        ],
+        "etag": "d6f5b8e4119ecbe0742070b8c032efdbe3e91f03f977481cf83cf756c44e9905"
+      }
+    }
+  ]
+}

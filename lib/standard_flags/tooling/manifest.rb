@@ -33,8 +33,8 @@ module StandardFlags
     #   served before sign-in.
     # * A flag's `audiences` maps each audience to every wire name it sees,
     #   in declared order. `min_client` is always present (`{}` without one).
-    # * `permanent` is on entries of kind `flag` and `mode`; `remove_by` and
-    #   `final` only when declared.
+    # * `permanent` is on entries of kind `flag` and `mode`; `remove_by`,
+    #   `final`, `platform_default` and `apply_at` only when declared.
     # * A tombstone has `serve`, `until` and `until_clients` (`{}` when not
     #   given) only when it still declares deprecated wires.
     # * `clients` is the client registry (`client :name, ...`) as declared in
@@ -357,7 +357,18 @@ module StandardFlags
         entry["permanent"] = definition.permanent? if LIFECYCLE_KINDS.include?(definition.kind)
         entry["remove_by"] = definition.remove_by.iso8601 if definition.remove_by
         entry["final"] = wire(definition.final) unless definition.final.nil?
+        entry["platform_default"] = platform_default(definition) unless definition.platform_default.empty?
+        entry["apply_at"] = definition.apply_at.to_s if definition.apply_at
         entry
+      end
+
+      # As declared: a value per platform, or `{ "env" => value }` for one
+      # that differs by environment (environments it doesn't list use
+      # `default`).
+      def platform_default(definition)
+        definition.platform_default.sort.to_h do |platform, value|
+          [ platform, value.is_a?(Hash) ? value.sort.to_h { |env, env_value| [ env, wire(env_value) ] } : wire(value) ]
+        end
       end
 
       def client(client)

@@ -6,7 +6,8 @@ module StandardFlags
   #   2. Guard        — `forbidden_in:` forces the off value.
   #   3. EnvPin       — STANDARD_FLAGS_<KEY>, then legacy `env:` names.
   #   4. RuntimeRule  — the flag's stored rule, when runtime rules are on.
-  #   5. CodeDefault  — the registry default for the current environment.
+  #   5. CodeDefault  — the registry default for the current environment
+  #                     (and the client's platform, with platform_default:).
   #
   # Test overrides beat guards, so a spec proving a `forbidden_in:` guard
   # must use a real ENV pin, not `with_flag`.
@@ -14,7 +15,12 @@ module StandardFlags
   # Runtime rules sit below the pin, so an ENV pin keeps beating the
   # database and works with it down. See Runtime::Resolver.
   module Resolvers
-    Request = Data.define(:registry, :definition, :context, :env_name, :env)
+    Request = Data.define(:registry, :definition, :context, :env_name, :env) do
+      # The code default for this environment and the context's client.
+      def code_default
+        definition.default_for(env_name, context.client.platform)
+      end
+    end
 
     class TestOverride
       def call(request)
@@ -96,10 +102,11 @@ module StandardFlags
       end
     end
 
+    # The flag's `default:`, or its `platform_default:` for the context's
+    # client platform.
     class CodeDefault
       def call(request)
-        definition = request.definition
-        Evaluation.build(definition, definition.default_for(request.env_name), reason: Reason::DEFAULT)
+        Evaluation.build(request.definition, request.code_default, reason: Reason::DEFAULT)
       end
     end
 

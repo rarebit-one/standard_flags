@@ -11,8 +11,8 @@ module StandardFlags
     #   number or object fetch, returns the caller's default with
     #   TYPE_MISMATCH.
     # * Reasons and error codes map 1:1; ENV_PIN and KILL_SWITCH pass
-    #   through as custom reasons. `kind`, `rule_id` and `source_env_var` go
-    #   in `flag_metadata`.
+    #   through as custom reasons. `kind`, `apply_at` (when declared),
+    #   `rule_id` and `source_env_var` go in `flag_metadata`.
     # * An unknown key returns the caller's default with FLAG_NOT_FOUND, even
     #   when `config.strict` is on: a provider never raises.
     #
@@ -133,6 +133,7 @@ module StandardFlags
       def metadata_for(definition, evaluation = nil)
         {
           "kind" => definition&.kind&.to_s,
+          "apply_at" => definition&.apply_at&.to_s,
           "rule_id" => evaluation&.rule_id,
           "source_env_var" => evaluation&.source_env_var
         }.compact

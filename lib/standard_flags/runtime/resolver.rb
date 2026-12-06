@@ -1,9 +1,10 @@
 module StandardFlags
   module Runtime
     # The runtime-rule layer of the evaluation chain, between the ENV pin and
-    # the code default. Returns nil (so the code default serves) unless
-    # runtime rules are on, the snapshot has loaded, and the flag's rule
-    # decides.
+    # the code default. Returns nil (so the code default serves) unless the
+    # flag's rule decides: its stored rule (when runtime rules are on and the
+    # snapshot has loaded), or its StaticRule declared in code, by the static
+    # rule's precedence. A static rule serves with runtime rules off too.
     #
     # By status:
     #
@@ -41,15 +42,16 @@ module StandardFlags
       class Invalid < StandardError; end
 
       def call(request)
+        static = request.registry.static_rule(request.definition.key)
+        return Decision.new(request, static.rule, RuleSnapshot.empty).call if static && !Runtime.enabled?
         return unless Runtime.enabled?
 
         snapshot = Runtime.snapshot
-        return unless snapshot.loaded
-
-        rule = snapshot.rule(request.definition.key)
+        stored = snapshot.rule(request.definition.key) if snapshot.loaded
+        rule = static ? static.pick(stored) : stored
         return unless rule
 
-        Runtime.tracker.track(rule.key) unless EvaluationTracker.untracked?
+        Runtime.tracker.track(rule.key) if rule.equal?(stored) && !EvaluationTracker.untracked?
         Decision.new(request, rule, snapshot).call
       rescue Invalid => e
         invalid(request.definition, e)
@@ -102,7 +104,7 @@ module StandardFlags
 
         def without_members(key)
           decided = targeting(key)
-          value = decided ? decided.value : definition.default_for(@request.env_name)
+          value = decided ? decided.value : @request.code_default
           Evaluation.build(definition, value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL, rule_id: decided&.rule_id)
         end
 
@@ -240,7 +242,7 @@ module StandardFlags
             value = cast(rule.fallthrough_value, "fallthrough_value")
             rule_id = "fallthrough"
           else
-            value = definition.default_for(@request.env_name)
+            value = @request.code_default
           end
           Evaluation.build(definition, value, reason: Reason::ERROR, error_code: ErrorCode::TARGETING_KEY_MISSING,
                                               rule_id: rule_id)

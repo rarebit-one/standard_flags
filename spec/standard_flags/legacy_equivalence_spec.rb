@@ -51,6 +51,17 @@ RSpec.describe StandardFlags::Testing::LegacyEquivalence do
     expect(table(:ai_assistant, "ACME_LEGACY_DISABLED") { true }.rows.first.reason).to eq("DEFAULT")
   end
 
+  it "includes a static rule, which is code, so a table can't hide what it serves" do
+    define_flags do
+      kill_switch :ai_assistant, owner: "assistant", env: "ACME_LEGACY_DISABLED", inverted: true
+      static_rule :ai_assistant, status: :stopped, stop_value: false
+    end
+    result = table(:ai_assistant, "ACME_LEGACY_DISABLED") { |value, _env| value != "true" }
+    unset = result.rows.find { |row| row.value.nil? }
+    expect(unset).to have_attributes(flag: false, reason: "KILL_SWITCH", legacy: true)
+    expect(result).not_to be_match
+  end
+
   it "refuses a variable the flag doesn't read, an unknown flag, and no block" do
     expect { table(:ai_assistant, "OTHER") { true } }.to raise_error(ArgumentError, ":ai_assistant does not read OTHER; list it in env:")
     expect { table(:nope, "OTHER") { true } }.to raise_error(ArgumentError, "unknown flag :nope")

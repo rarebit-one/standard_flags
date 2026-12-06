@@ -20,12 +20,12 @@ module StandardFlags
       evaluation
     end
 
-    # With runtime rules on, the answer depends on the flag's unit key, which
-    # a unit's `key:` can derive from something other than the actor's id;
-    # so the resolved key joins the memo key.
+    # With runtime rules on, or a static rule, the answer depends on the
+    # flag's unit key, which a unit's `key:` can derive from something other
+    # than the actor's id; so the resolved key joins the memo key.
     def memo_key(registry, definition, context)
       key = [ definition.key, context.cache_key ]
-      return key unless definition.unit && Runtime.enabled?
+      return key unless definition.unit && (Runtime.enabled? || registry.static_rule(definition.key))
 
       key + [ Runtime.unit_key(registry, definition, context) ]
     rescue StandardError

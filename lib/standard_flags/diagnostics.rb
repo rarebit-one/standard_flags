@@ -31,6 +31,7 @@ module StandardFlags
         unknown_env_vars: unknown_env_vars(registry, env)
       }
       report[:runtime] = Runtime.status(registry: registry) if Runtime.enabled?
+      report[:static] = static_rules(registry) unless registry.static_rules.empty?
       report[:clients] = clients(registry, env) unless registry.clients.empty?
       report[:compat] = compat(registry) if registry.definitions.any?(&:compat_window?)
       report.merge(status: status(report))
@@ -149,15 +150,27 @@ module StandardFlags
         scan: scan,
         forbidden_pin: forbidden_pin(definition, scan, environment)
       }
-      row[:rule_status] = rule_status(definition.key) if Runtime.enabled?
+      row[:rule_status] = rule_status(registry, definition.key) if Runtime.enabled? || registry.static_rule(definition.key)
       row
     end
 
-    # The stored rule's status, "dropped" when config.rule_filter left it
-    # out, or nil.
-    def rule_status(key)
-      snapshot = Runtime.snapshot
-      snapshot.dropped.key?(key) ? "dropped" : snapshot.rule(key)&.status
+    # The status of the rule that decides (stored or static), "dropped"
+    # when config.rule_filter left the stored one out and no static rule
+    # stands in, or nil.
+    def rule_status(registry, key)
+      status = Runtime.effective_rule(registry, key)&.status
+      return status if status
+
+      "dropped" if Runtime.dropped_reason(key)
+    end
+
+    # Each static rule: its status, precedence, and whether it decides now
+    # (with precedence :under a running or stopped stored rule decides).
+    def static_rules(registry)
+      registry.static_rules.sort.map do |key, static|
+        { key: key, status: static.rule.status, precedence: static.precedence,
+          serving: Runtime.effective_rule(registry, key).equal?(static.rule) }
+      end
     end
 
     # The variable pinning a `forbidden_in` flag on here, if any.

@@ -12,9 +12,10 @@ module StandardFlags
     #   puts table.render
     #
     # The flag is evaluated with only that variable set, through the guard,
-    # the ENV pin and the code default (reporting nothing): test overrides
-    # and runtime rules are left out, since the table compares what the
-    # environment and the code decide. Values compare in their stored form,
+    # the ENV pin, its static rule if it has one, and the code default
+    # (reporting nothing): test overrides and stored runtime rules are left
+    # out, since the table compares what the environment and the code
+    # decide. Values compare in their stored form,
     # so `true` and "on" match.
     # In RSpec, `expect_legacy_equivalence` (StandardFlags::TestHelpers)
     # fails with the table when any row differs.
@@ -40,7 +41,16 @@ module StandardFlags
         def report_legacy(*) = nil
       end
 
-      CHAIN = [ QuietGuard.new, QuietPin.new, Resolvers::CodeDefault.new ].freeze
+      # A static rule is code, so it is part of what the table compares; a
+      # stored rule is not.
+      class StaticStep
+        def call(request)
+          static = request.registry.static_rule(request.definition.key)
+          static && Runtime::Resolver::Decision.new(request, static.rule, Runtime::RuleSnapshot.empty).call
+        end
+      end
+
+      CHAIN = [ QuietGuard.new, QuietPin.new, StaticStep.new, Resolvers::CodeDefault.new ].freeze
 
       attr_reader :key, :var, :rows
 
