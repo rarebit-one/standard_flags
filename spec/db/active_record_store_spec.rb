@@ -268,19 +268,55 @@ RSpec.describe "the ActiveRecord store on Postgres", :db, registry: RuntimeHelpe
     end
   end
 
-  describe "Bucket.sql_v2" do
-    it "matches Bucket.v2 on Postgres for every v2 vector" do
-      vectors = ConformanceRegistry.load(ConformanceRegistry.path("bucket_vectors.json"))
-                                   .fetch("vectors").select { |v| v["version"] == 2 }
-      expect(vectors.size).to be > 10
-      connection = ActiveRecord::Base.connection
-      vectors.each do |vector|
-        sql = StandardFlags::Bucket.sql_v2(column: "unit_key", decision: vector.fetch("decision"))
-        query = ActiveRecord::Base.sanitize_sql([ "SELECT #{sql} FROM (SELECT :unit::text AS unit_key) AS units",
-                                                  { salt: vector.fetch("salt"), unit: vector["unit_key"] } ])
-        expect(connection.select_value(query)).to eq(vector["bucket"]), vector.inspect
-        expected = StandardFlags::Bucket.v2(vector.fetch("decision"), vector.fetch("salt"), vector["unit_key"])
-        expect(connection.select_value(query)).to eq(expected)
+  describe "the Postgres bucket twins" do
+    let(:vectors) { ConformanceRegistry.load(ConformanceRegistry.path("bucket_vectors.json")).fetch("vectors") }
+
+    def ruby_bucket(vector)
+      case vector.fetch("version")
+      when 1 then StandardFlags::Bucket.v1(vector.fetch("salt"), vector["unit_key"])
+      when 2 then StandardFlags::Bucket.v2(vector.fetch("decision"), vector.fetch("salt"), vector["unit_key"])
+      end
+    end
+
+    def select_bucket(sql, salt, unit)
+      query = ActiveRecord::Base.sanitize_sql([ "SELECT #{sql} FROM (SELECT :unit::text AS unit_key) AS units", { salt: salt, unit: unit } ])
+      ActiveRecord::Base.connection.select_value(query)
+    end
+
+    { 1 => "sql_v1", 2 => "sql_v2" }.each do |version, twin|
+      it "matches Bucket.v#{version} with Bucket.#{twin} for every v#{version} vector" do
+        selected = vectors.select { |vector| vector.fetch("version") == version }
+        expect(selected.size).to be > 20
+        selected.each do |vector|
+          sql = StandardFlags::Bucket.sql(version: version, column: "unit_key", decision: vector.fetch("decision", "rollout"))
+          bucket = select_bucket(sql, vector.fetch("salt"), vector["unit_key"])
+          expect(bucket).to eq(vector["bucket"]), vector.inspect
+          expect(bucket).to eq(ruby_bucket(vector)), vector.inspect
+        end
+      end
+    end
+
+    it "agrees with Ruby on keys that are blank only after stripping any ASCII whitespace" do
+      [ "", " ", "\t", "\n", "\v", "\f", "\r", " \t\r\n ", " a ", "\u00a0" ].each do |unit|
+        expect(select_bucket(StandardFlags::Bucket.sql_v1(column: "unit_key"), "s", unit)).to eq(StandardFlags::Bucket.v1("s", unit)), unit.inspect
+        %w[rollout variant].each do |decision|
+          expect(select_bucket(StandardFlags::Bucket.sql_v2(column: "unit_key", decision: decision), "s", unit))
+            .to eq(StandardFlags::Bucket.v2(decision, "s", unit)), unit.inspect
+        end
+      end
+    end
+
+    it "selects exactly the rows a percentage serves with sql_predicate, for both versions" do
+      units = (1..400).map { |i| i.even? ? "acct_#{i}" : "+1555010#{format('%04d', i)}" } + [ nil, " " ]
+      rows = units.map { |unit| ActiveRecord::Base.sanitize_sql([ "(?::text)", unit ]) }.join(", ")
+      { 1 => ->(key) { StandardFlags::Bucket.v1("migrated_key", key) },
+        2 => ->(key) { StandardFlags::Bucket.v2(:rollout, "migrated_key", key) } }.each do |version, bucket|
+        predicate = StandardFlags::Bucket.sql_predicate(version: version, column: "unit_key")
+        query = ActiveRecord::Base.sanitize_sql([ "SELECT unit_key FROM (VALUES #{rows}) AS units(unit_key) WHERE #{predicate}",
+                                                  { salt: "migrated_key", bps: 2_500 } ])
+        expected = units.select { |key| (b = bucket.call(key)) && b < 2_500 }
+        expect(ActiveRecord::Base.connection.select_values(query)).to match_array(expected)
+        expect(expected.size).to be_between(60, 140)
       end
     end
   end

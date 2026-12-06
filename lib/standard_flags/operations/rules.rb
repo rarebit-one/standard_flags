@@ -69,8 +69,10 @@ module StandardFlags
       def perform
         validate.unit!(definition, registry, "a percentage")
         bps = validate.bps!(arg(:bps))
+        weights = validate.stored_shape(definition) { @rule.weights }
+        validate.v1_split!(definition, @rule.hash_version, bps, weights)
         rollout = args.key?(:value) ? validate.value!(definition, arg(:value), "value") : @rule.rollout_value
-        if !definition.boolean? && rollout.nil? && @rule.variant_weights.empty?
+        if !definition.boolean? && rollout.nil? && weights.empty?
           raise Failure.new(:invalid, ":#{@key} is a #{definition.kind}; pass value: (what the percentage serves)")
         end
 
@@ -92,7 +94,9 @@ module StandardFlags
 
       def perform
         validate.unit!(definition, registry, "variant weights")
-        save!(variant_weights: validate.weights!(definition, arg(:weights)))
+        weights = validate.weights!(definition, arg(:weights))
+        validate.v1_split!(definition, @rule.hash_version, @rule.percentage_bps, weights)
+        save!(variant_weights: weights)
         nil
       end
     end

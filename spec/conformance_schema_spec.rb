@@ -9,7 +9,7 @@ RSpec.describe "conformance fixture schema" do
 
   it "covers every fixture file" do
     expect(files.map { |file| file.delete_prefix("#{ConformanceRegistry::ROOT}/") }).to include(
-      "resolution.json", "runtime/rules.json", "operations/write_path.json", "bucket_vectors.json",
+      "resolution.json", "runtime/rules.json", "operations/write_path.json", "bucket_vectors.json", "bucket_layouts.json",
       "versions/version_ranges.json", "versions/legacy_ranges.json", "wire/delivery.json", "wire/client_state.json",
       "wire/client_status.json", "wire/manifest_check.json"
     )

@@ -870,6 +870,36 @@
       }
     },
     {
+      "name": "v1: a percentage with variant weights fails the flag (both decisions would read bucket 7720)",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_2"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "hash_version": 1,
+          "salt": "legacy_salt",
+          "percentage_bps": 5000,
+          "variant_weights": {
+            "control": 5000,
+            "savings": 5000
+          }
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "ERROR",
+        "rule_id": null,
+        "error_code": "PARSE_ERROR"
+      }
+    },
+    {
       "name": "variants wait behind the percentage",
       "flag": "home_hero",
       "environment": "production",

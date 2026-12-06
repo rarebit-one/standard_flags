@@ -145,6 +145,15 @@ RSpec.describe StandardFlags::Tooling, registry: OperationHelpers::REGISTRY do
       expect(stale.render).to start_with("No flags are past their remove_by date.\nrule :ai_assistant")
     end
 
+    it "finds a stored version 1 rule with a percentage and weights, which fails its flag" do
+      store.put_rule(:home_hero, status: :running, hash_version: 1, percentage_bps: 5_000,
+                                 variant_weights: { "control" => 5_000, "savings" => 5_000 }, last_evaluated_at: now, updated_at: now)
+      store.put_rule(:strict_gates, status: :running, hash_version: 2, percentage_bps: 5_000, rollout_value: "on",
+                                    variant_weights: { "off" => 5_000, "on" => 5_000 }, last_evaluated_at: now, updated_at: now)
+      expect(stale.runtime_findings).to eq([ "rule :home_hero is hash version 1 with a percentage and variant weights; its flag " \
+                                             "fails with PARSE_ERROR (Pause, SetVariants with {}, Ramp with value:, then Start)" ])
+    end
+
     it "skips evaluation findings when tracking is off, and says when nothing is stale" do
       store.put_rule(:home_hero, status: :running, updated_at: old)
       StandardFlags.config.track_evaluations = false

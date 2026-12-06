@@ -1,0 +1,20 @@
+{
+  "description": "Variant layout vectors: a unit's bucket (from its version, salt, unit key and, for v2, the variant decision) and ordered weights in basis points (summing to 10000) in; the value whose range holds the bucket out. The first value takes [0, w1), the next [w1, w1 + w2), and so on; a weight of 0 takes no range. Weights are whole percentages times 100, as a split migrated from a percentage-based system stores them. A null unit key has no bucket and no value.",
+  "suite": "bucket_layouts",
+  "scope": "server",
+  "cases": [
+    {"name":"v1 three arms at 34/33/33 percent (UUID key 1)","version":1,"salt":"home_hero_v1","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","weights":[{"value":"control","weight":3400},{"value":"savings","weight":3300},{"value":"privacy","weight":3300}],"bucket":3777,"value":"savings"},
+    {"name":"v1 three arms at 34/33/33 percent (UUID key 2)","version":1,"salt":"home_hero_v1","unit_key":"a0e1b2c3-d4e5-4f60-8a71-b2c3d4e5f607","weights":[{"value":"control","weight":3400},{"value":"savings","weight":3300},{"value":"privacy","weight":3300}],"bucket":2165,"value":"control"},
+    {"name":"v1 three arms at 34/33/33 percent (E.164 key 3)","version":1,"salt":"home_hero_v1","unit_key":"+15550100001","weights":[{"value":"control","weight":3400},{"value":"savings","weight":3300},{"value":"privacy","weight":3300}],"bucket":7701,"value":"privacy"},
+    {"name":"v1 three arms at 34/33/33 percent (E.164 key 4)","version":1,"salt":"home_hero_v1","unit_key":"+447700900123","weights":[{"value":"control","weight":3400},{"value":"savings","weight":3300},{"value":"privacy","weight":3300}],"bucket":6019,"value":"savings"},
+    {"name":"v1 two arms at 50/50 percent","version":1,"salt":"checkout_copy_v2","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","weights":[{"value":"control","weight":5000},{"value":"treatment","weight":5000}],"bucket":3161,"value":"control"},
+    {"name":"v1 two arms at 50/50 percent (E.164 key)","version":1,"salt":"checkout_copy_v2","unit_key":"+15550100001","weights":[{"value":"control","weight":5000},{"value":"treatment","weight":5000}],"bucket":8791,"value":"treatment"},
+    {"name":"v1 two arms at 90/10 percent","version":1,"salt":"assistant_rollout","unit_key":"+447700900123","weights":[{"value":"control","weight":9000},{"value":"treatment","weight":1000}],"bucket":4256,"value":"control"},
+    {"name":"v1 rolled out: control weighs 0","version":1,"salt":"home_hero_v1","unit_key":"a0e1b2c3-d4e5-4f60-8a71-b2c3d4e5f607","weights":[{"value":"control","weight":0},{"value":"treatment","weight":10000}],"bucket":2165,"value":"treatment"},
+    {"name":"v1 three arms with an empty first arm","version":1,"salt":"home_hero_v1","unit_key":"+15550100001","weights":[{"value":"control","weight":0},{"value":"savings","weight":5000},{"value":"privacy","weight":5000}],"bucket":7701,"value":"privacy"},
+    {"name":"v1 bucket 3777 is past a first weight of 3777","version":1,"salt":"home_hero_v1","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","weights":[{"value":"control","weight":3777},{"value":"savings","weight":3300},{"value":"privacy","weight":2923}],"bucket":3777,"value":"savings"},
+    {"name":"v1 bucket 3777 is inside a first weight of 3778","version":1,"salt":"home_hero_v1","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","weights":[{"value":"control","weight":3778},{"value":"savings","weight":3300},{"value":"privacy","weight":2922}],"bucket":3777,"value":"control"},
+    {"name":"v2 variant decision, three arms at 34/33/33 percent","version":2,"decision":"variant","salt":"home_hero_v1","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","weights":[{"value":"control","weight":3400},{"value":"savings","weight":3300},{"value":"privacy","weight":3300}],"bucket":2498,"value":"control"},
+    {"name":"no unit key has no bucket and no value","version":1,"salt":"home_hero_v1","unit_key":null,"weights":[{"value":"control","weight":3400},{"value":"savings","weight":3300},{"value":"privacy","weight":3300}],"bucket":null,"value":null}
+  ]
+}

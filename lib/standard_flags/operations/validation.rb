@@ -45,6 +45,18 @@ module StandardFlags
         stored.sort_by { |wire, _| order.index(wire) }.to_h
       end
 
+      # Hash version 1 has one bucket per unit for both decisions, so a
+      # variant pick inside a percentage would only see buckets below it and
+      # lean towards the first variant. A version 1 rule has a percentage or
+      # variant weights, not both. Operations can't clear a percentage, so a
+      # version 1 flag ramped once stays a ramp.
+      def v1_split!(definition, hash_version, bps, weights)
+        return unless hash_version == 1 && !bps.nil? && weights.any?
+
+        invalid!(":#{definition.key} buckets with hash version 1, where the percentage and the variant pick " \
+                 "read the same bucket; it can have a percentage or variant weights, not both")
+      end
+
       # The flag's declared unit; percentages, variants, segments and
       # members all need one.
       def unit!(definition, registry, what)
@@ -123,6 +135,7 @@ module StandardFlags
           end
           weights!(definition, rule.weights) if rule.weights.any?
           bps!(rule.percentage_bps) unless rule.percentage_bps.nil?
+          v1_split!(definition, rule.hash_version, rule.percentage_bps, rule.weights)
           unit!(definition, registry, "targeting") if rule.needs_unit?
           if !rule.percentage_bps.nil? && !definition.boolean? && rule.rollout_value.nil? && rule.weights.empty?
             invalid!(":#{definition.key} has a percentage but no rollout value or variant weights to serve")

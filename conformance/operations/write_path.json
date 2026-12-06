@@ -38,6 +38,21 @@
         "owner": "platform",
         "preset": "sensor",
         "unit": "account"
+      },
+      {
+        "kind": "experiment",
+        "key": "home_hero",
+        "owner": "growth",
+        "variants": [
+          "control",
+          "savings",
+          "privacy"
+        ],
+        "unit": "account",
+        "bucketing": {
+          "version": 1,
+          "salt": "home_hero_v1"
+        }
       }
     ]
   },
@@ -712,6 +727,147 @@
           "expected": {
             "value": "off",
             "variant": "off",
+            "reason": "DEFAULT",
+            "rule_id": null,
+            "error_code": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "hash version 1: weights, then a ramp is refused, and the split serves alone (acct_8 is bucket 1791, acct_9 4764, acct_1 7926)",
+      "steps": [
+        {
+          "op": "set_variants",
+          "target": "home_hero",
+          "args": {
+            "weights": {
+              "control": 3400,
+              "savings": 3300,
+              "privacy": 3300
+            }
+          }
+        },
+        {
+          "op": "ramp",
+          "target": "home_hero",
+          "args": {
+            "bps": 5000
+          },
+          "fails": "invalid"
+        },
+        {
+          "op": "start",
+          "target": "home_hero"
+        }
+      ],
+      "checks": [
+        {
+          "flag": "home_hero",
+          "environment": "production",
+          "context": {
+            "units": {
+              "account": "acct_8"
+            }
+          },
+          "expected": {
+            "value": "control",
+            "variant": "control",
+            "reason": "SPLIT",
+            "rule_id": "variants",
+            "error_code": null
+          }
+        },
+        {
+          "flag": "home_hero",
+          "environment": "production",
+          "context": {
+            "units": {
+              "account": "acct_9"
+            }
+          },
+          "expected": {
+            "value": "savings",
+            "variant": "savings",
+            "reason": "SPLIT",
+            "rule_id": "variants",
+            "error_code": null
+          }
+        },
+        {
+          "flag": "home_hero",
+          "environment": "production",
+          "context": {
+            "units": {
+              "account": "acct_1"
+            }
+          },
+          "expected": {
+            "value": "privacy",
+            "variant": "privacy",
+            "reason": "SPLIT",
+            "rule_id": "variants",
+            "error_code": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "hash version 1: a ramp, then weights are refused, and the percentage serves alone (acct_4 is bucket 3350, acct_1 7926)",
+      "steps": [
+        {
+          "op": "ramp",
+          "target": "home_hero",
+          "args": {
+            "bps": 5000,
+            "value": "savings"
+          }
+        },
+        {
+          "op": "set_variants",
+          "target": "home_hero",
+          "args": {
+            "weights": {
+              "control": 3400,
+              "savings": 3300,
+              "privacy": 3300
+            }
+          },
+          "fails": "invalid"
+        },
+        {
+          "op": "start",
+          "target": "home_hero"
+        }
+      ],
+      "checks": [
+        {
+          "flag": "home_hero",
+          "environment": "production",
+          "context": {
+            "units": {
+              "account": "acct_4"
+            }
+          },
+          "expected": {
+            "value": "savings",
+            "variant": "savings",
+            "reason": "SPLIT",
+            "rule_id": "percentage",
+            "error_code": null
+          }
+        },
+        {
+          "flag": "home_hero",
+          "environment": "production",
+          "context": {
+            "units": {
+              "account": "acct_1"
+            }
+          },
+          "expected": {
+            "value": "control",
+            "variant": "control",
             "reason": "DEFAULT",
             "rule_id": null,
             "error_code": null

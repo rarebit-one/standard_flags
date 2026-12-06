@@ -10,7 +10,7 @@ RSpec.describe "conformance fixtures" do
     expect(fixtures).not_to be_empty
   end
 
-  fixtures.reject { |file| file.end_with?("bucket_vectors.json") }.each do |file|
+  fixtures.reject { |file| file.end_with?("bucket_vectors.json", "bucket_layouts.json") }.each do |file|
     fixture = ConformanceRegistry.load(file)
 
     describe File.basename(file) do
@@ -44,6 +44,24 @@ RSpec.describe "conformance fixtures" do
           end
 
         expect(bucket).to eq(vector.fetch("bucket"))
+      end
+    end
+  end
+
+  describe "bucket_layouts.json" do
+    layouts = ConformanceRegistry.load(ConformanceRegistry.path("bucket_layouts.json"))
+
+    layouts.fetch("cases").each do |example|
+      it example.fetch("name") do
+        bucket =
+          case example.fetch("version")
+          when 1 then StandardFlags::Bucket.v1(example.fetch("salt"), example["unit_key"])
+          when 2 then StandardFlags::Bucket.v2(example.fetch("decision"), example.fetch("salt"), example["unit_key"])
+          end
+        weights = example.fetch("weights").to_h { |entry| [ entry.fetch("value"), entry.fetch("weight") ] }
+
+        expect(bucket).to eq(example.fetch("bucket"))
+        expect(StandardFlags::Bucket.layout(bucket, weights, weights.keys)).to eq(example.fetch("value"))
       end
     end
   end

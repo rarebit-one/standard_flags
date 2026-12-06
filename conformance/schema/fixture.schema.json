@@ -20,6 +20,7 @@
         "runtime",
         "operations",
         "bucket_vectors",
+        "bucket_layouts",
         "version_ranges",
         "legacy_ranges",
         "delivery",
@@ -79,6 +80,18 @@
       },
       "then": {
         "$ref": "#/$defs/bucket_vectors_suite"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "suite": {
+            "const": "bucket_layouts"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/bucket_layouts_suite"
       }
     },
     {
@@ -825,6 +838,111 @@
                 ],
                 "minimum": 0,
                 "maximum": 9999
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "bucket_layouts_suite": {
+      "required": [
+        "cases"
+      ],
+      "properties": {
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "version",
+              "salt",
+              "unit_key",
+              "weights",
+              "bucket",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "decision": {
+                "const": "variant"
+              },
+              "salt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "unit_key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "weights": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "value",
+                    "weight"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "weight": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "bucket": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 9999
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "if": {
+              "properties": {
+                "version": {
+                  "const": 2
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "decision"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "decision"
+                ]
               }
             },
             "additionalProperties": false
