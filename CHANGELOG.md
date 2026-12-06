@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+### Upgrade notes
+
+- **Potentially breaking for stored hash version 1 rules.** A stored rule
+  whose flag declares `bucketing: { version: 1 }` and that has both a
+  percentage and variant weights now fails its flag with `PARSE_ERROR`
+  (version 1 reads one bucket for both decisions, so its variant pick was
+  biased). Run `flags:stale` before deploying: it lists any such rule. To
+  repair one: `Pause`, `SetVariants` with `{}`, `Ramp` with `bps:` and
+  `value:`, then `Start`. Version 2 rules are unaffected.
+- **For client-library maintainers:** manifest version 2 gains two
+  optional flag members, `platform_default` and `apply_at`, present only
+  when a flag declares them. The gem's reader ignores unknown members, but
+  a check that validates against the 0.4.0 `manifest.schema.json` refuses
+  a manifest using them; update schema copies first. OFREP success entries
+  for a flag with `apply_at:` carry `"metadata": { "applyAt": ... }`, and
+  the conformance suite adds `wire/delivery_metadata.json` and
+  `runtime/code_rules.json`.
+- **New opt-in hooks, all off by default:** `config.validate_write`
+  (value-aware write policy, new failure code `:refused`),
+  `config.rule_filter` (drop stored rules that break policy at load),
+  `config.synchronous_audit` (audit rows inside the flag transaction on an
+  async standard_audit 0.12.0+), `static_rule` (rules in code, new failure
+  code `:static_rule`), `platform_default:`, `apply_at:` and
+  `env_legacy_until:`. With none of them used, evaluation, wire output and
+  ETags are unchanged.
+
 ### Added
 
 - **`Bucket.sql_v1`**, the Postgres twin of `Bucket.v1`, and **`Bucket.sql`**
