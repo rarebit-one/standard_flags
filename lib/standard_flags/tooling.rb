@@ -220,6 +220,10 @@ module StandardFlags
         elsif !@registry.key?(rule.key)
           findings << "rule :#{rule.key} is for an undeclared flag"
         end
+        if v1_split?(rule)
+          findings << "rule :#{rule.key} is hash version 1 with a percentage and variant weights; its flag fails with " \
+                      "PARSE_ERROR (Pause, SetVariants with {}, Ramp with value:, then Start)"
+        end
         if rule.percentage_bps == Bucket::BUCKETS && rule.full_since && rule.full_since <= @now - SETTLED_AFTER
           findings << "rule :#{rule.key} has served 100% since #{day(rule.full_since)}; remove the flag or Stop it"
         end
@@ -236,6 +240,14 @@ module StandardFlags
 
       def day(time)
         time.utc.to_date.iso8601
+      end
+
+      # A stored version 1 rule with both a percentage and weights, which the
+      # read path refuses (see Validation.v1_split!).
+      def v1_split?(rule)
+        rule.hash_version == 1 && !rule.percentage_bps.nil? && rule.weights.any?
+      rescue Runtime::Resolver::Invalid
+        false
       end
     end
 

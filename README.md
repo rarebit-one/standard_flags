@@ -367,7 +367,11 @@ The rule's status decides first:
    units inside the percentage, or every unit when there is no percentage,
    get a variant by a separate variant bucket, rule `variants`. Hash version
    1 uses `Bucket.v1(salt, key)` for both decisions; version 2 uses
-   `Bucket.v2("rollout" | "variant", salt, key)`.
+   `Bucket.v2("rollout" | "variant", salt, key)`. Because version 1 reads
+   one bucket for both, a version 1 rule has a percentage or variant
+   weights, never both: the variant pick would only see buckets below the
+   percentage and lean towards the first variant. Operations refuse the
+   pair, and a stored rule that has it fails the flag (`PARSE_ERROR`).
 6. **Fallthrough**: `fallthrough_value` if set (`TARGETING_MATCH`, rule
    `fallthrough`), otherwise the code default.
 
@@ -475,7 +479,12 @@ connection, or make sure those sinks scrub SQL text.
 
 A flag moved from another system declares `bucketing: { version: 1, salt:
 "old_key" }` so its units keep their buckets; the rule copies those values
-when it is first written, and its salt never changes afterwards.
+when it is first written, and its salt never changes afterwards. A version
+1 flag is either a percentage ramp or a variant split, never both (see
+[How a value is decided](#how-a-value-is-decided)). Operations can't clear
+a percentage, so a version 1 flag that has been ramped stays a ramp. Weights
+stored as whole percentages elsewhere become basis points here (34% is
+3,400), laid out in the same order; `bucket_layouts.json` pins that layout.
 
 ## Changing flags
 
@@ -716,8 +725,10 @@ days). Schedule the job, for example daily.
 ### Stale rules
 
 `flags:stale` also lists rules at 100% or stopped for 30 days or more, rules
-not evaluated in 14 days, rules for undeclared or tombstoned keys, and
-memberships past retention. "Not evaluated" comes from `last_evaluated_at`:
+not evaluated in 14 days, rules for undeclared or tombstoned keys, hash
+version 1 rules with both a percentage and variant weights (which fail
+their flag; the finding says how to repair one), and memberships past
+retention. "Not evaluated" comes from `last_evaluated_at`:
 each process notes in memory which flags it evaluated. Nothing is written
 during an evaluation. When a unit of work ends (the Rails executor's
 `complete` hook, after the request or job has done its work), the gem writes
@@ -2302,7 +2313,8 @@ evaluation contract.
 Each file has a registry snippet and cases: environment variables and a
 context in, the expected value, variant, reason, error code and deciding
 variable out. `bucket_vectors.json` pins test vectors for every bucketing
-version. The Ruby suite runs every case. Evaluators in other languages (a
+version, and `bucket_layouts.json` pins how weights lay out over buckets
+(three-way splits and whole percentages among them). The Ruby suite runs every case. Evaluators in other languages (a
 Kotlin or TypeScript client, say) run the same files, so they cannot drift
 from the server on what a flag evaluates to. `runtime/*.json` adds runtime
 rules: each case's rule, cohorts and memberships plus a context (unit keys,
@@ -2351,14 +2363,36 @@ and variant splits in runtime rules.
 StandardFlags::Bucket.v1(salt, unit_key)              # SHA-256("salt:unit_key")[0, 15] hex % 10_000
 StandardFlags::Bucket.v2(:rollout, salt, unit_key)    # SHA-256("v2|rollout|salt|unit_key") ...
 StandardFlags::Bucket.v2(:variant, salt, unit_key)    # a separate input for variant choice
-StandardFlags::Bucket.sql_v2(column: "devices.id")    # the Postgres twin; bind :salt
+StandardFlags::Bucket.sql_v1(column: "accounts.id")   # the Postgres twin of v1; bind :salt
+StandardFlags::Bucket.sql_v2(column: "devices.id")    # the Postgres twin of v2; bind :salt
+StandardFlags::Bucket.sql(version: 2, column: "devices.id", decision: :rollout)  # either twin
+StandardFlags::Bucket.layout(bucket, { "control" => 3_400, "savings" => 6_600 }, %w[control savings])
 ```
 
 Buckets are basis points (0–9,999). A nil or blank unit key returns nil (the
-caller maps it to `TARGETING_KEY_MISSING`), never a random bucket. These
+caller maps it to `TARGETING_KEY_MISSING`), never a random bucket. Blank
+means empty after `String#strip` (spaces, tabs, newlines, vertical tabs,
+form feeds, carriage returns), in Ruby and in both SQL twins alike. These
 functions are permanent: a new algorithm gets a new version and existing
-flags keep theirs. The Postgres CI job checks `sql_v2` against `v2` for
-every vector.
+flags keep theirs. The Postgres CI job checks `sql_v1` against `v1` and
+`sql_v2` against `v2` for every vector.
+
+`layout(bucket, weights, order)` is the variant pick on its own: `weights`
+(`{ value => basis points }`, summing to 10,000) laid out in `order`, the
+first value taking `[0, w1)`, the next `[w1, w1 + w2)`, and so on. A value
+weighing 0, or missing from `weights`, takes no range. Runtime rules pick
+variants with it, so a migration can check stored assignments against it.
+
+`sql_predicate` is the percentage test as a `WHERE` fragment, so a count of
+eligible rows and the units a percentage serves can't disagree. Bind
+`:salt` and `:bps`. A NULL or blank column never matches:
+
+```ruby
+Device.where(
+  StandardFlags::Bucket.sql_predicate(version: 2, column: "devices.id"),
+  salt: rule.salt, bps: rule.percentage_bps
+).count
+```
 
 ## Roadmap
 

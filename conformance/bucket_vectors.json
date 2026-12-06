@@ -1,5 +1,5 @@
 {
-  "description": "Bucket test vectors. v1 = SHA-256(\"salt:unit_key\")[0,15] hex mod 10000. v2 = SHA-256(\"v2|decision|salt|unit_key\")[0,15] hex mod 10000. A null or blank unit key has no bucket (TARGETING_KEY_MISSING), never a random one. The v2 rollout vectors are also checked against the Postgres expression from StandardFlags::Bucket.sql_v2.",
+  "description": "Bucket test vectors. v1 = SHA-256(\"salt:unit_key\")[0,15] hex mod 10000. v2 = SHA-256(\"v2|decision|salt|unit_key\")[0,15] hex mod 10000. A null or blank unit key (empty after removing ASCII whitespace: space, tab, newline, vertical tab, form feed, carriage return) has no bucket (TARGETING_KEY_MISSING), never a random one. Unit keys include UUID- and E.164-shaped synthetic values (the phone numbers are in ranges reserved for fiction), and salts include flag-key-shaped ones, as a flag migrated with bucketing: { version: 1, salt: <old key> } uses. Every vector is also checked against the Postgres expressions from StandardFlags::Bucket.sql_v1 and sql_v2.",
   "suite": "bucket_vectors",
   "scope": "server",
   "vectors": [
@@ -41,6 +41,29 @@
     {"version":2,"decision":"variant","salt":"home_hero","unit_key":"ünït-7","bucket":7292},
     {"version":1,"salt":"new_checkout","unit_key":null,"bucket":null},
     {"version":2,"decision":"rollout","salt":"new_checkout","unit_key":null,"bucket":null},
-    {"version":2,"decision":"rollout","salt":"new_checkout","unit_key":"  ","bucket":null}
+    {"version":2,"decision":"rollout","salt":"new_checkout","unit_key":"  ","bucket":null},
+    {"version":1,"salt":"home_hero_v1","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","bucket":3777},
+    {"version":1,"salt":"home_hero_v1","unit_key":"a0e1b2c3-d4e5-4f60-8a71-b2c3d4e5f607","bucket":2165},
+    {"version":1,"salt":"home_hero_v1","unit_key":"+15550100001","bucket":7701},
+    {"version":1,"salt":"home_hero_v1","unit_key":"+447700900123","bucket":6019},
+    {"version":1,"salt":"checkout_copy_v2","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","bucket":3161},
+    {"version":1,"salt":"checkout_copy_v2","unit_key":"a0e1b2c3-d4e5-4f60-8a71-b2c3d4e5f607","bucket":6512},
+    {"version":1,"salt":"checkout_copy_v2","unit_key":"+15550100001","bucket":8791},
+    {"version":1,"salt":"checkout_copy_v2","unit_key":"+447700900123","bucket":2615},
+    {"version":1,"salt":"assistant_rollout","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","bucket":3364},
+    {"version":1,"salt":"assistant_rollout","unit_key":"a0e1b2c3-d4e5-4f60-8a71-b2c3d4e5f607","bucket":6479},
+    {"version":1,"salt":"assistant_rollout","unit_key":"+15550100001","bucket":8257},
+    {"version":1,"salt":"assistant_rollout","unit_key":"+447700900123","bucket":4256},
+    {"version":2,"decision":"rollout","salt":"checkout_copy_v2","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","bucket":907},
+    {"version":2,"decision":"rollout","salt":"checkout_copy_v2","unit_key":"a0e1b2c3-d4e5-4f60-8a71-b2c3d4e5f607","bucket":7663},
+    {"version":2,"decision":"rollout","salt":"checkout_copy_v2","unit_key":"+15550100001","bucket":7279},
+    {"version":2,"decision":"rollout","salt":"checkout_copy_v2","unit_key":"+447700900123","bucket":615},
+    {"version":2,"decision":"variant","salt":"checkout_copy_v2","unit_key":"3f2b8c1e-7d4a-4e09-9b6f-0c5d1a2e8f47","bucket":5724},
+    {"version":2,"decision":"variant","salt":"checkout_copy_v2","unit_key":"a0e1b2c3-d4e5-4f60-8a71-b2c3d4e5f607","bucket":8968},
+    {"version":2,"decision":"variant","salt":"checkout_copy_v2","unit_key":"+15550100001","bucket":5641},
+    {"version":2,"decision":"variant","salt":"checkout_copy_v2","unit_key":"+447700900123","bucket":738},
+    {"version":1,"salt":"home_hero_v1","unit_key":"\t","bucket":null},
+    {"version":2,"decision":"rollout","salt":"checkout_copy_v2","unit_key":"\t\n","bucket":null},
+    {"version":2,"decision":"variant","salt":"checkout_copy_v2","unit_key":" \r ","bucket":null}
   ]
 }

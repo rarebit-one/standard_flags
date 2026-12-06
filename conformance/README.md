@@ -25,6 +25,7 @@ versions passed outside SemVer).
 | `runtime/*.json` | `runtime` | server | stored rule, cohorts, memberships, context → evaluation and `rule_id` |
 | `operations/write_path.json` | `operations` | server | operations applied in order → evaluations |
 | `bucket_vectors.json` | `bucket_vectors` | server | salt, unit key, decision → bucket |
+| `bucket_layouts.json` | `bucket_layouts` | server | version, salt, unit key, decision, ordered weights → bucket, value |
 | `versions/version_ranges.json` | `version_ranges` | wire | version or build, neutral range → matched |
 | `versions/legacy_ranges.json` | `legacy_ranges` | server | RubyGems range stored by 0.2.x → neutral translation; version → matched (as Gem::Requirement) |
 | `wire/delivery.json` | `delivery` | wire | registry, context, client → OFREP entries and ETag |

@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`Bucket.sql_v1`**, the Postgres twin of `Bucket.v1`, and **`Bucket.sql`**
+  (`version:`, `column:`, `decision:`), which picks either twin.
+- **`Bucket.sql_predicate(version:, column:, decision: "rollout")`**: the
+  percentage test as a `WHERE` fragment (`(<bucket>) < :bps`; bind `:salt`
+  and `:bps`), so counting eligible rows and serving use one expression. A
+  NULL or blank column never matches.
+- **`Bucket.layout(bucket, weights, order)`**: the variant pick as a pure
+  function. Runtime rules now pick variants through it (no change in what
+  they serve). It raises `ArgumentError` on a bucket out of range, weights
+  that don't sum to 10,000, negative weights, or values missing from
+  `order`.
+- **Conformance.** `bucket_vectors.json` gains v1 and v2 vectors for
+  UUID- and E.164-shaped synthetic keys and key-shaped salts, and
+  whitespace-only keys. The new `bucket_layouts.json` (suite
+  `bucket_layouts`, in the fixture schema) pins variant layouts: whole
+  percentages as basis points, three-way splits, empty arms and boundaries.
+  `runtime/rules.json` and `operations/write_path.json` cover the hash
+  version 1 rule below. The Postgres job checks `sql_v1` against `v1` for
+  every v1 vector, and `sql_predicate` against Ruby for both versions.
+
+### Changed
+
+- **Potentially breaking. Hash version 1: a percentage or variant weights,
+  not both.** Version 1
+  reads one bucket for both decisions, so a variant pick inside a
+  percentage only sees buckets below it and leans towards the first
+  variant. `Ramp` on a version 1 rule with weights, `SetVariants` on one
+  with a percentage, and any operation that would leave a running version 1
+  rule with both now fail with `:invalid`. A stored version 1 rule with both
+  fails its flag with `PARSE_ERROR`. Version 2 rules are unaffected. Clearing
+  weights (`SetVariants` with `{}`) is still allowed.
+
+  A version 1 rule needs the flag to declare `bucketing: { version: 1 }`.
+  Before upgrading, check for stored rules in this state: `flags:stale`
+  now lists them ("hash version 1 with a percentage and variant weights").
+  To repair one, keeping whichever decision you want: `Pause`, then
+  `SetVariants` with `{}`, then `Ramp` with `bps:` and `value:` (what the
+  percentage serves), then `Start`. A running rule can't be edited in
+  place, because each step must leave it servable; a paused one can.
+
+### Fixed
+
+- **`Bucket.sql_v2` treated tab-, newline-, vertical-tab-, form-feed- and
+  carriage-return-only keys as real keys**, giving them a bucket where
+  `Bucket.v2` returns nil. Postgres `btrim` removes only spaces by default;
+  both twins now trim the same characters as `String#strip`. Keys with any
+  other character are unaffected.
+
 ## [0.4.0] - 2026-11-25
 
 ### Added

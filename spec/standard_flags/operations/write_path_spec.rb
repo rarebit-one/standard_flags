@@ -277,6 +277,58 @@ RSpec.describe StandardFlags::Operations, registry: OperationHelpers::REGISTRY d
     end
   end
 
+  describe "hash version 1: a percentage or variant weights, not both" do
+    let(:message) { "it can have a percentage or variant weights, not both" }
+
+    it "refuses a ramp on a version 1 rule with weights, whatever its status" do
+      %i[draft paused running].each do |status|
+        store.put_rule(:home_hero, status: status, hash_version: 1, variant_weights: { "control" => 5_000, "savings" => 5_000 })
+        expect(failure(op(ops::Ramp, :home_hero, bps: 1_000), :invalid)).to include(":home_hero buckets with hash version 1", message)
+        expect(store.rule(:home_hero).percentage_bps).to be_nil
+      end
+    end
+
+    it "refuses weights on a version 1 rule with a percentage, but lets them be cleared" do
+      store.put_rule(:strict_gates, status: :draft, hash_version: 1, percentage_bps: 500, rollout_value: "on")
+      expect(failure(op(ops::SetVariants, :strict_gates, weights: { off: 5_000, on: 5_000 }), :invalid)).to include(message)
+      expect(store.rule(:strict_gates).variant_weights).to eq({})
+      op!(ops::SetVariants, :strict_gates, weights: {})
+    end
+
+    it "refuses to start a version 1 rule stored with both" do
+      store.put_rule(:home_hero, status: :draft, hash_version: 1, percentage_bps: 500,
+                                 variant_weights: { "control" => 5_000, "savings" => 5_000 })
+      expect(failure(op(ops::Start, :home_hero), :invalid)).to include(message)
+    end
+
+    it "repairs a running version 1 rule stored with both: Pause, clear the weights, Ramp with a value, Start" do
+      store.put_rule(:home_hero, status: :running, hash_version: 1, percentage_bps: 5_000,
+                                 variant_weights: { "control" => 5_000, "savings" => 5_000 })
+      expect(StandardFlags.evaluate(:home_hero, for: for_account("acct-1")).error_code).to eq("PARSE_ERROR")
+      expect(op(ops::SetVariants, :home_hero, weights: {}).code).to eq(:invalid)
+      [ [ ops::Pause, {} ], [ ops::SetVariants, { weights: {} } ], [ ops::Ramp, { bps: 5_000, value: "savings" } ], [ ops::Start, {} ] ]
+        .each { |klass, args| op!(klass, :home_hero, **args) }
+      expect(StandardFlags.evaluate(:home_hero, for: for_account("acct-1")).error_code).to be_nil
+    end
+
+    it "refuses a ramp, as :invalid, on a rule whose stored weights aren't an object" do
+      store.put_rule(:strict_gates, status: :draft)
+      # A row edited by hand: MemoryStore would normalise it, so swap it in.
+      store.instance_variable_get(:@rules)[:strict_gates] = store.rule(:strict_gates).with(variant_weights: "off")
+      expect(failure(op(ops::Ramp, :strict_gates, bps: 100, value: :on), :invalid)).to include("variant_weights")
+    end
+
+    it "takes either one alone on version 1, and both on version 2" do
+      store.put_rule(:home_hero, status: :running, hash_version: 1)
+      op!(ops::SetVariants, :home_hero, weights: { control: 5_000, savings: 5_000 })
+      store.put_rule(:strict_gates, status: :running, hash_version: 1)
+      op!(ops::Ramp, :strict_gates, bps: 500, value: :on)
+      store.put_rule(:strict_gates, hash_version: 2)
+      op!(ops::SetVariants, :strict_gates, weights: { off: 5_000, on: 5_000 })
+      expect(store.rule(:strict_gates)).to have_attributes(percentage_bps: 500, variant_weights: { "off" => 5_000, "on" => 5_000 })
+    end
+  end
+
   describe "SetValue" do
     def events
       seen = []

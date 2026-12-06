@@ -22,7 +22,8 @@ module StandardFlags
     #   5. the percentage: a unit whose rollout bucket is below
     #      `percentage_bps` gets the variant weights' pick when there are
     #      weights ("variants"), else `rollout_value` ("percentage"), both
-    #      SPLIT; with weights and no percentage, every unit gets a variant;
+    #      SPLIT; with weights and no percentage, every unit gets a variant
+    #      (a hash_version 1 rule can't have both: it fails the flag);
     #   6. `fallthrough_value` (TARGETING_MATCH, "fallthrough"), else nil.
     #
     # A rule that needs the unit when the context has no key for it returns
@@ -195,6 +196,9 @@ module StandardFlags
           bps = rule.percentage_bps
           return if bps.nil? && rule.weights.empty?
           raise Invalid, "has percentage_bps #{bps.inspect} outside 0..10000" if bps && !(0..Bucket::BUCKETS).cover?(bps)
+          # Version 1 hashes both decisions the same way, so the variant
+          # pick would only see buckets below the percentage.
+          raise Invalid, "has both percentage_bps and variant weights under hash_version 1" if bps && rule.weights.any? && rule.hash_version == 1
           return if bps && bucket("rollout", key) >= bps
           return variants(key) if rule.weights.any?
 
@@ -212,9 +216,7 @@ module StandardFlags
             raise Invalid, "has variant weights that don't sum to #{Bucket::BUCKETS}"
           end
 
-          position = bucket("variant", key)
-          upper = 0
-          value = definition.allowed_values.find { |candidate| position < (upper += weights.fetch(candidate, 0)) }
+          value = Bucket.layout(bucket("variant", key), weights, definition.allowed_values)
           build(value, Reason::SPLIT, "variants")
         end
 

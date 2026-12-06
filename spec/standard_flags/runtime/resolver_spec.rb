@@ -196,6 +196,11 @@ RSpec.describe StandardFlags::Runtime::Resolver, registry: RuntimeHelpers::REGIS
       end
     end
 
+    it "fails a hash_version 1 rule stored with both a percentage and weights, which would lean to the first variant" do
+      with_rule(:home_hero, hash_version: 1, salt: "legacy", percentage: 5_000, variants: { "control" => 5_000, "savings" => 5_000 })
+      expect(evaluate(:home_hero, 1)).to have_attributes(value: "control", reason: "ERROR", error_code: "PARSE_ERROR")
+    end
+
     it "defaults the salt and version to the flag's bucketing:" do
       define_flags do
         unit :account, from: ->(ctx) { ctx.account }
