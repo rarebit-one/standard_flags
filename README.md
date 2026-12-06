@@ -126,6 +126,7 @@ end
 | `default:` | A value, or `{ env_name => value }`. Environments not listed get the kind's default. |
 | `env:` | Legacy environment variable name(s) still honoured. See [Environment variables](#environment-variables). |
 | `inverted:` | The legacy name is a `*_DISABLED` variable: legacy on means flag off. |
+| `env_legacy_until:` | A date (`"2027-03-01"`): renaming the legacy `env:` names is planned by then, so the health check doesn't warn about them until it passes. See [Legacy names](#legacy-names). Needs `env:`. |
 | `forbidden_in:` | Environment name(s) where the flag is forced off. A pin that tries to turn it on is reported once per process. |
 | `fail:` | The value returned if evaluation raises. Kill switches default to on. |
 | `expose:` | `{ audience => wire_name }`, or a list of audiences to use the key. A Hash value may list several wire names (aliases), each serving the same evaluation: `expose: { mobile: %i[chat_enabled insights_enabled], web: :chat }`. Default: not exposed. |
@@ -474,6 +475,13 @@ health check warns ("config.rule_filter raised IOError for kill switch
 :ai_assistant; its stored rule was kept"); it is listed in the snapshot's
 `filter_failed`. A kill switch the filter answers about normally is dropped
 like any other flag.
+
+### Sorbet
+
+`StandardFlags::Runtime::ActiveRecordStore` and `Runtime::Models` are
+declared with `autoload` rather than required when first used, so tapioca
+(which loads every autoload when it writes a gem's RBI) includes them, while
+an app with runtime rules off still never loads ActiveRecord.
 
 ### Without a database
 
@@ -1097,6 +1105,16 @@ kill_switch :ai_assistant, owner: "assistant", env: "ACME_LEGACY_DISABLED", inve
   means the kill switch is off. The canonical variable is never inverted.
 - Using a legacy name emits `legacy_env.standard_flags` once per process,
   and the health check reports it as deprecated. Rename on your own schedule.
+- When a rename is planned but has to wait (a variable shared with another
+  system, say), declare when: `env_legacy_until: "2027-03-01"`. Until that
+  date (UTC) the name is listed in `Diagnostics.report[:legacy_env_vars]`
+  with `planned: true` and `planned_until:`, the health check doesn't warn,
+  and the Logger line is an info line saying it is planned. The day after,
+  it is a deprecation warning again, marked overdue, and a process that was
+  already running logs the deprecation once more.
+
+To prove the flag reads a legacy name the way the code it replaces did, see
+[Legacy equivalence](#legacy-equivalence).
 
 Moving from hand-written predicates changes one thing on purpose: values the
 strict parser doesn't accept are ignored. A legacy `ENV["X_DISABLED"].present?`
@@ -2158,6 +2176,7 @@ checks therefore agree on what breaks a shipped build.
 | Task | What it does |
 |------|--------------|
 | `bin/rails flags:list` | Every flag with its value, reason, deciding env var and remove_by (`permanent` for permanent flags). |
+| `bin/rails flags:list ENVS=staging,production` | Each flag's code default in each environment named (`ENVS=all`: every environment the registry names in `default:` and `forbidden_in:`, plus the current one); where `forbidden_in:` applies it shows the off value marked `(forbidden)`, such as `false (forbidden)`. ENV pins and runtime rules belong to one process, so they are left out. |
 | `bin/rails flags:stale` | Flags and modes past `remove_by`, with the `final:` value to keep. Permanent ones never appear. Tombstones whose `serve:` block is past `until:`. With runtime rules on, also stale rules and memberships due for purge ([Stale rules](#stale-rules)), and with `config.track_compat`, compat windows ready to remove ([Compatibility windows](#compatibility-windows)). |
 | `bin/rails flags:show KEY=` | One flag's declaration, value here, ENV pin and stored rule; `KEY=cohort:<key>` for a cohort. |
 | `bin/rails flags:set` / `ramp` / `start` / `pause` / `stop` / `members:add` / `members:remove` / `purge` | Break-glass changes through the audited operations ([Rake tasks for break-glass changes](#rake-tasks-for-break-glass-changes)). |
@@ -2393,6 +2412,31 @@ time, or in a `config.around` registered before `require
 "standard_flags/rspec"`) would be discarded, so the example fails with an
 error that says so. `flags:` metadata is applied in `before`, so it wins
 over an `around` override of the same key.
+
+### Legacy equivalence
+
+Before replacing a hand-written reader (`ENV["ACME_LEGACY_DISABLED"] ==
+"true"`) with a flag that reads the same variable, check that both answer
+the same for every value in every environment:
+
+```ruby
+it "reads ACME_LEGACY_DISABLED as the old check did" do
+  expect_legacy_equivalence(:ai_assistant, var: "ACME_LEGACY_DISABLED",
+                            values: [ nil, "", "true", "TRUE", "1", "false", "yes" ],
+                            environments: %w[development staging production]) do |value, _environment|
+    value != "true"   # the old reader: true when the assistant is available
+  end
+end
+```
+
+It fails with a table of every row (the environment, the value, the old
+answer, the flag's and its reason) and marks the rows that differ, so a
+deliberate difference (the strict parser reading `TRUE` as on, say) is
+visible and can go in the migration notes. Outside RSpec,
+`StandardFlags::Testing::LegacyEquivalence.check(...)` returns the table
+(`rows`, `mismatches`, `render`). The flag is evaluated with only that
+variable set, through `forbidden_in:`, the pin and the code default; test
+overrides and runtime rules are left out, and nothing is reported.
 
 ### Testing a guard
 

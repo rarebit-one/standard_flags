@@ -3,6 +3,8 @@ module StandardFlags
   # `require "standard_flags/rspec"` (or a host's own harness) calls
   # `activate!`, so production code paths never read them.
   module Testing
+    autoload :LegacyEquivalence, "standard_flags/testing/legacy_equivalence"
+
     NONE = Object.new.freeze
 
     @overrides = {}

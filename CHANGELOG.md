@@ -64,6 +64,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while standard_audit is async. Needs standard_audit 0.12.0 or later; on an
   older one the rows go to the job as before, reported once. Off by
   default.
+- **`env_legacy_until:`** on any flag with legacy `env:` names: the date a
+  planned rename is due. Until then (UTC) a legacy name in use is listed
+  in `Diagnostics.report[:legacy_env_vars]` with `planned: true` and
+  `planned_until:`, raises no health warning, and `legacy_env.standard_flags`
+  carries `planned_until` (the Logger line is info, "planned for rename").
+  After it, the deprecation warning returns, marked overdue, and a running
+  process logs the deprecation once more. The date is compared in UTC
+  everywhere, Diagnostics included.
+- **`flags:list ENVS=staging,production`** (or `ENVS=all`): each flag's code
+  default per environment, where `forbidden_in:` applies the off value
+  marked `(forbidden)`
+  (`Tooling::List.new(environments:)`, `Tooling::List.environments`).
+- **Legacy equivalence tables.** `expect_legacy_equivalence(key, var:,
+  values:, environments:) { |value, env| old_reader }` in
+  `standard_flags/rspec`, and `StandardFlags::Testing::LegacyEquivalence`
+  outside RSpec: the old reader beside the flag for every value in every
+  environment, failing with the table when any row differs.
+
 
 ### Changed
 
@@ -84,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SetVariants` with `{}`, then `Ramp` with `bps:` and `value:` (what the
   percentage serves), then `Start`. A running rule can't be edited in
   place, because each step must leave it servable; a paused one can.
+- `Runtime::ActiveRecordStore` and `Runtime::Models` are declared with
+  `autoload` instead of required on first use, so tapioca's gem RBIs include
+  them. ActiveRecord still loads only when the store is used.
 
 ### Fixed
 

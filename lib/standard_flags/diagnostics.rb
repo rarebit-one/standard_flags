@@ -10,7 +10,11 @@ module StandardFlags
 
     module_function
 
-    def report(registry: StandardFlags.registry, env: StandardFlags.config.env_source, today: Date.today)
+    # `today` defaults to the local date for remove_by, and to the UTC date
+    # for planned legacy renames (env_legacy_until: is a UTC date).
+    def report(registry: StandardFlags.registry, env: StandardFlags.config.env_source, today: nil)
+      utc_today = today || Time.now.utc.to_date
+      today ||= Date.today
       environment = safe_env(registry)
       rows = Runtime::CompatTracker.untracked do
         registry.definitions.map { |definition| row(registry, definition, env, environment, today) }
@@ -22,7 +26,7 @@ module StandardFlags
         flags: rows.map { |r| r.except(:scan, :forbidden_pin) },
         forbidden_pins: forbidden_pins(rows, environment),
         rejected_pins: rows.flat_map { |r| r[:scan].rejected.map { |var| { flag: r[:key], env_var: var } } },
-        legacy_env_vars: legacy_env_vars(rows),
+        legacy_env_vars: legacy_env_vars(registry, rows, utc_today),
         stale: rows.select { |r| r[:stale] }.map { |r| { flag: r[:key], remove_by: r[:remove_by] } },
         unknown_env_vars: unknown_env_vars(registry, env)
       }
@@ -72,10 +76,15 @@ module StandardFlags
     # One line per warning, names only.
     def warnings(report)
       report[:rejected_pins].map { |p| "#{p[:env_var]} for :#{p[:flag]} is not a valid value (ignored)" } +
-        report[:legacy_env_vars].map { |p| "#{p[:env_var]} for :#{p[:flag]} is deprecated; rename to #{p[:canonical]}" } +
+        report[:legacy_env_vars].reject { |p| p[:planned] }.map { |p| legacy_warning(p) } +
         report[:stale].map { |s| ":#{s[:flag]} is past remove_by #{s[:remove_by]}" } +
         report[:unknown_env_vars].map { |var| "#{var} does not match a declared flag" } +
         runtime_warnings(report[:runtime]) + client_warnings(report[:clients]) + compat_warnings(report[:compat])
+    end
+
+    def legacy_warning(pin)
+      message = "#{pin[:env_var]} for :#{pin[:flag]} is deprecated; rename to #{pin[:canonical]}"
+      pin[:planned_until] ? "#{message} (planned by #{pin[:planned_until]}, now overdue)" : message
     end
 
     # Only ignored pins warn: a valid break-glass pin is listed under
@@ -165,11 +174,15 @@ module StandardFlags
       end
     end
 
-    def legacy_env_vars(rows)
+    # Legacy names in use. `planned` (no health warning) while the flag's
+    # `env_legacy_until:` hasn't passed; `planned_until` is that date.
+    def legacy_env_vars(registry, rows, today)
       rows.flat_map do |r|
+        definition = registry[r[:key]]
         r[:scan].legacy.map do |var|
           { flag: r[:key], env_var: var, canonical: "#{CANONICAL_PREFIX}#{r[:key].to_s.upcase}",
-            shadowed: r[:scan].shadowed_legacy.include?(var) }
+            shadowed: r[:scan].shadowed_legacy.include?(var), planned: definition.legacy_planned?(today),
+            planned_until: definition.env_legacy_until&.iso8601 }
         end
       end
     end

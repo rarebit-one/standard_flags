@@ -17,6 +17,12 @@ module StandardFlags
   # other store is configured; the ActiveRecord store and its models are
   # required only then.
   module Runtime
+    # Declared, not required: each loads ActiveRecord, so it loads only when
+    # first used (by default_store). Tools that load every autoload, such as
+    # Sorbet's tapioca, still see them.
+    autoload :ActiveRecordStore, "standard_flags/runtime/active_record_store"
+    autoload :Models, "standard_flags/runtime/models"
+
     MEMBERSHIPS_MEMO = :standard_flags_runtime_memberships
     SNAPSHOT_MEMO = :standard_flags_runtime_snapshot
 
@@ -294,10 +300,7 @@ module StandardFlags
       end
 
       def default_store
-        @default_store ||= begin
-          require "standard_flags/runtime/active_record_store"
-          ActiveRecordStore.new
-        end
+        @default_store ||= ActiveRecordStore.new
       end
 
       def preload_keys(declared, unit, records_or_keys, registry)

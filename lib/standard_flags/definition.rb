@@ -16,8 +16,8 @@ module StandardFlags
       shadow: %i[off shadow enforce]
     }.freeze
 
-    COMMON_ATTRIBUTES = %i[owner description default env inverted forbidden_in fail expose min_client
-                           unit].freeze
+    COMMON_ATTRIBUTES = %i[owner description default env env_legacy_until inverted forbidden_in fail expose
+                           min_client unit].freeze
     ATTRIBUTES = {
       flag: COMMON_ATTRIBUTES + %i[remove_by final permanent bucketing],
       kill_switch: COMMON_ATTRIBUTES,
@@ -42,7 +42,7 @@ module StandardFlags
 
     attr_reader :key, :kind, :owner, :description, :env, :inverted, :forbidden_in,
                 :expose, :exposure, :min_client, :unit, :remove_by, :final, :values, :variants, :permanent,
-                :bucketing, :until_clients
+                :bucketing, :until_clients, :env_legacy_until
 
     def initialize(kind, key, attributes)
       @kind = kind.to_sym
@@ -133,6 +133,13 @@ module StandardFlags
       return { "on" => true, "off" => false }.fetch(text, Parser::INVALID) if boolean?
 
       allowed_values.find { |value| value.to_s == text } || Parser::INVALID
+    end
+
+    # Whether a legacy `env:` name still in use is a rename planned for
+    # `env_legacy_until:` (on or before that date, in UTC), rather than
+    # deprecated.
+    def legacy_planned?(today = Time.now.utc.to_date)
+      !env_legacy_until.nil? && today <= env_legacy_until
     end
 
     # The canonical pin, STANDARD_FLAGS_<KEY>. It is never inverted.
@@ -226,6 +233,7 @@ module StandardFlags
       @owner = attributes[:owner]&.to_s
       @description = attributes[:description]&.to_s
       @env = Array(attributes[:env]).map(&:to_s).freeze
+      @env_legacy_until = parse_date(attributes[:env_legacy_until], :env_legacy_until)
       @inverted = attributes.fetch(:inverted, false)
       @forbidden_in = Array(attributes[:forbidden_in]).map(&:to_s).freeze
       @exposure = normalize_expose(attributes[:expose])
@@ -278,6 +286,7 @@ module StandardFlags
         fail!("env: #{name.inspect} is not an environment variable name") unless name.match?(ENV_VAR_FORMAT)
         fail!("env: #{name.inspect} is the canonical name; list only legacy names") if name == canonical_env_var
       end
+      fail!("env_legacy_until: needs a legacy env: name") if env_legacy_until && env.empty?
       fail!("inverted: must be true or false") unless [ true, false ].include?(inverted)
       fail!("inverted: needs a legacy env: name") if inverted && env.empty?
       fail!("inverted: only applies to on/off kinds") if inverted && !boolean?

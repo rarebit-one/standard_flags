@@ -85,9 +85,13 @@ module StandardFlags
       end
 
       def report_legacy(definition, var, shadowed:)
-        Reporting.once(:legacy_env, definition.key, var) do
-          Reporting.instrument(:legacy_env,
-            key: definition.key, env_var: var, canonical: definition.canonical_env_var, shadowed: shadowed)
+        # Keyed on whether the rename is still planned, so a process running
+        # past env_legacy_until: logs the deprecation once more.
+        planned = definition.legacy_planned?
+        Reporting.once(:legacy_env, definition.key, var, planned) do
+          payload = { key: definition.key, env_var: var, canonical: definition.canonical_env_var, shadowed: shadowed }
+          payload[:planned_until] = definition.env_legacy_until.iso8601 if planned
+          Reporting.instrument(:legacy_env, payload)
         end
       end
     end

@@ -217,6 +217,14 @@ RSpec.describe StandardFlags::Tooling do
       expect(root.join("config/flags.manifest.json")).to exist
     end
 
+    it "lists code defaults per environment with ENVS=" do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("ENVS").and_return("staging, production")
+      expect { run_task("flags:list") }.to output(/\Akey +kind +staging +production +remove_by$/).to_stdout
+      allow(ENV).to receive(:[]).with("ENVS").and_return("all")
+      expect { run_task("flags:list") }.to output(/\Akey +kind +development +production +staging +remove_by$/).to_stdout
+    end
+
     it "exits non-zero from flags:refs on an undeclared key" do
       FileUtils.mkdir_p(root.join("app"))
       File.write(root.join("app/x.rb"), "StandardFlags.on?(:typo_flag)")

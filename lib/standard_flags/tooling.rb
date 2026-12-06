@@ -15,19 +15,40 @@ module StandardFlags
     # A permanent flag shows `permanent` in the remove_by column. With
     # runtime rules on, a `rule` column shows each flag's rule status, and a
     # header line the snapshot's revision and age.
+    #
+    # With `environments:` (`flags:list ENVS=staging,production`, or
+    # `ENVS=all`) it lists instead each flag's code default in every one of
+    # those environments: `default:` per environment, or the off value
+    # marked `(forbidden)` where `forbidden_in:` forces it. ENV pins and runtime
+    # rules belong to one process, so they are left out.
     class List
       HEADERS = %w[key kind value reason env_var remove_by].freeze
       RUNTIME_HEADERS = (HEADERS + %w[rule]).freeze
 
-      def initialize(registry: StandardFlags.registry)
+      # Every environment the registry names (in `default:` and
+      # `forbidden_in:`), and the current one, sorted.
+      def self.environments(registry)
+        named = registry.definitions.flat_map do |definition|
+          declared = definition.declared_default
+          (declared.is_a?(Hash) ? declared.keys : []) + definition.forbidden_in
+        end
+        (named + [ registry.current_env ]).map(&:to_s).uniq.sort
+      end
+
+      def initialize(registry: StandardFlags.registry, environments: nil)
         @registry = registry
+        @environments = environments == :all ? self.class.environments(registry) : environments&.map(&:to_s)
       end
 
       def headers
+        return [ "key", "kind", *@environments, "remove_by" ] if @environments
+
         Runtime.enabled? ? RUNTIME_HEADERS : HEADERS
       end
 
       def rows
+        return environment_rows if @environments
+
         runtime = Runtime.enabled?
         @registry.definitions.sort_by(&:key).map do |definition|
           evaluation = Evaluator.evaluate(@registry, definition.key, Context.empty)
@@ -41,10 +62,22 @@ module StandardFlags
         table = [ headers ] + rows
         widths = headers.each_index.map { |i| table.map { |row| row[i].length }.max }
         lines = table.map { |row| row.each_with_index.map { |cell, i| cell.ljust(widths[i]) }.join("  ").rstrip }
-        ([ runtime_line ].compact + lines).join("\n")
+        ([ (runtime_line unless @environments) ].compact + lines).join("\n")
       end
 
       private
+
+      def environment_rows
+        @registry.definitions.sort_by(&:key).map do |definition|
+          [ definition.key.to_s, definition.kind.to_s, *@environments.map { |env| code_value(definition, env) }, lifecycle(definition) ]
+        end
+      end
+
+      def code_value(definition, env)
+        return "#{definition.off_value} (forbidden)" if definition.forbidden_in?(env)
+
+        definition.default_for(env).to_s
+      end
 
       def lifecycle(definition)
         return "permanent" if definition.permanent?
