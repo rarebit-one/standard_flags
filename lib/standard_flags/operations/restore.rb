@@ -25,8 +25,9 @@ module StandardFlags
     # counts. `apply: true` writes each one's state at T as a whole, in one
     # store write (RestoreTarget: one revision bump, one
     # `standard_flags.flag.restored` or `standard_flags.cohort.restored`
-    # row), as `Actor.system("restore")`, with the reason "restore to T:
-    # <reason>". Nothing in between is ever served, and a target that fails
+    # row), as `actor:` (default `Actor.system("restore")`), with the reason
+    # "restore to T: <reason>". A named actor goes through
+    # `config.authorize` ("flags:write" on each target) like any operation. Nothing in between is ever served, and a target that fails
     # is left as it was. Cohorts go first, so a flag that attaches one
     # serves its members as they were. A flag's write expects the revision
     # it was planned at, so a change made meanwhile stops that flag
@@ -41,7 +42,8 @@ module StandardFlags
     # salt).
     #
     # Break-glass: run from `flags:restore` or a console, not from a request.
-    # It authorises as the system actor, so it is not exposed as an MCP tool.
+    # By default it authorises as the system actor, so it is not exposed as
+    # an MCP tool. Pass `actor:` to record the person who ran it.
     class Restore
       ACTOR = Actor.system("restore")
       NO_HISTORY = "no audit history at T; left unchanged".freeze
@@ -67,15 +69,16 @@ module StandardFlags
         end
       end
 
-      def self.call(at:, reason:, keys: nil, apply: false, registry: StandardFlags.registry, trail: nil, now: Time.now.utc)
-        new(at: at, reason: reason, keys: keys, apply: apply, registry: registry, trail: trail, now: now).call
+      def self.call(at:, reason:, keys: nil, apply: false, actor: ACTOR, registry: StandardFlags.registry, trail: nil, now: Time.now.utc)
+        new(at: at, reason: reason, keys: keys, apply: apply, actor: actor, registry: registry, trail: trail, now: now).call
       end
 
-      def initialize(at:, reason:, keys:, apply:, registry:, trail:, now:)
+      def initialize(at:, reason:, keys:, apply:, actor:, registry:, trail:, now:)
         @at = at
         @reason = reason
         @keys = keys
         @apply = apply
+        @actor = actor
         @registry = registry
         @trail = trail
         @now = now
@@ -101,6 +104,7 @@ module StandardFlags
       def check!
         raise Failure.new(:invalid, "a reason is required") unless @reason.is_a?(String) && !@reason.strip.empty?
         raise Failure.new(:invalid, "at: must be a Time") unless @at.is_a?(Time)
+        raise Failure.new(:actor_missing, "actor: must not be nil; omit it to restore as #{Actor.label(ACTOR)}") if @actor.nil?
         raise Failure.new(:invalid, "at: #{@at.utc.iso8601} is in the future") if @at > @now
         raise Failure.new(:runtime_rules_off, "runtime rules are off; set config.runtime_rules = true first") unless Runtime.enabled?
 
@@ -285,7 +289,7 @@ module StandardFlags
 
         args = { attributes: plan.attributes, remove: plan.remove, add: plan.add, restored_to: @at.utc.iso8601 }
         args[:bucketing] = bucketing if bucketing
-        result = RestoreTarget.call(target, actor: ACTOR, reason: "restore to #{@at.utc.iso8601}: #{@reason}",
+        result = RestoreTarget.call(target, actor: @actor, reason: "restore to #{@at.utc.iso8601}: #{@reason}",
                                             expected_revision: revision, registry: registry, **args)
         return Entry.new(target: name, status: "applied", changes: plan.changes, notes: notes, error: nil) if result.success?
 

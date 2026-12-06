@@ -10,7 +10,16 @@ module StandardFlags
     # * stale      — the last refresh failed, so this is the last good copy.
     # * loaded_at  — wall-clock time of the last successful load.
     # * checked_at — monotonic time of the last revision check (or attempt).
-    RuleSnapshot = Data.define(:revision, :rules, :cohorts, :cohorts_by_id, :loaded, :stale, :loaded_at, :checked_at) do
+    # * dropped    — `{ key => reason }` for stored rules `config.rule_filter`
+    #                left out (see RuleFilter); they are not in `rules`.
+    # * filter_failed — `{ key => reason }` for kill switches whose filter
+    #                raised; their stored rules were kept.
+    RuleSnapshot = Data.define(:revision, :rules, :cohorts, :cohorts_by_id, :loaded, :stale, :loaded_at, :checked_at,
+                               :dropped, :filter_failed) do
+      def initialize(dropped: {}.freeze, filter_failed: {}.freeze, **attributes)
+        super
+      end
+
       def self.empty(checked_at: nil)
         new(revision: nil, rules: {}.freeze, cohorts: {}.freeze, cohorts_by_id: {}.freeze,
             loaded: false, stale: false, loaded_at: nil, checked_at: checked_at)
@@ -18,14 +27,17 @@ module StandardFlags
 
       # `revision` is the one read just before `loaded`, so a write in between
       # only makes the next check reload again.
+      # Rules `config.rule_filter` drops are left out.
       def self.build(loaded, revision:, checked_at:, loaded_at: Time.now.utc)
         cohorts = loaded.cohorts.to_h { |cohort| [ cohort.key, cohort ] }.freeze
+        rules, dropped, filter_failed = RuleFilter.apply(loaded.rules)
         new(
           revision: revision,
-          rules: loaded.rules.to_h { |rule| [ rule.key, rule ] }.freeze,
+          rules: rules.to_h { |rule| [ rule.key, rule ] }.freeze,
           cohorts: cohorts,
           cohorts_by_id: cohorts.values.to_h { |cohort| [ cohort.id, cohort ] }.freeze,
-          loaded: true, stale: false, loaded_at: loaded_at, checked_at: checked_at
+          loaded: true, stale: false, loaded_at: loaded_at, checked_at: checked_at, dropped: dropped,
+          filter_failed: filter_failed
         )
       end
 

@@ -1,4 +1,5 @@
 require "standard_flags/runtime/values"
+require "standard_flags/runtime/rule_filter"
 require "standard_flags/runtime/rule_snapshot"
 require "standard_flags/runtime/store"
 require "standard_flags/runtime/memory_store"
@@ -75,6 +76,14 @@ module StandardFlags
       # number from a sequence, so it is never reused after a rollback.
       def bump_revision!(tx)
         tx.bump_revision
+      end
+
+      # Why config.rule_filter dropped `key`'s stored rule, or nil (also with
+      # runtime rules off). Never raises.
+      def dropped_reason(key)
+        enabled? ? snapshot.dropped[key.to_sym] : nil
+      rescue StandardError
+        nil
       end
 
       # See Cache#expire!.
@@ -165,13 +174,16 @@ module StandardFlags
           store: store.class.name,
           ready: readiness == true,
           unreachable: (readiness unless readiness == true || readiness == false),
-          warnings: store_warnings + public_targeting(registry, snapshot).map { |found| public_targeting_message(found) },
+          warnings: store_warnings + public_targeting(registry, snapshot).map { |found| public_targeting_message(found) } +
+                    snapshot.dropped.sort.map { |key, reason| RuleFilter.message(key, reason) } +
+                    snapshot.filter_failed.sort.map { |key, reason| RuleFilter.kept_message(key, reason) },
           loaded: snapshot.loaded,
           stale: snapshot.stale,
           revision: snapshot.revision,
           age: snapshot.age,
           loaded_at: snapshot.loaded_at&.iso8601,
-          rules: snapshot.rules.values.sort_by(&:key).map { |rule| rule_status(registry, rule) }
+          rules: snapshot.rules.values.sort_by(&:key).map { |rule| rule_status(registry, rule) },
+          dropped: snapshot.dropped.sort.map { |key, reason| { key: key, reason: reason } }
         }
       end
 

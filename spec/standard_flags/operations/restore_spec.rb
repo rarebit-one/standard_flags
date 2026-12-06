@@ -487,6 +487,16 @@ RSpec.describe StandardFlags::Operations::Restore, registry: OperationHelpers::R
         .to end_with("  home_hero: skipped\n    note: no audit history at T; left unchanged")
     end
 
+    it "names the person with ACTOR=, as a system actor" do
+      op!(ops::SetValue, :new_checkout, value: true)
+      at = checkpoint
+      op!(ops::SetValue, :new_checkout, value: false)
+      allow(StandardFlags::AuditTrail).to receive_messages(new: trail, available?: true)
+      events = events_during { run("AT" => at.iso8601(6), "REASON" => "oops", "APPLY" => "1", "ACTOR" => "oncall-a") }
+      expect(events.filter_map { |name, payload| payload[:actor_label] if name == "standard_flags.flag.restored" })
+        .to eq([ "system:restore:oncall-a" ])
+    end
+
     it "prints failures, notes and errors" do
       allow(described_class).to receive(:call).and_return(
         StandardFlags::Result.new(success: false, code: :partial_failure, errors: [ "x: boom" ],
@@ -556,6 +566,38 @@ RSpec.describe StandardFlags::Operations::Restore, registry: OperationHelpers::R
       expect(op!(ops::AddMembers, :beta, keys: [ "+6591234567" ], normalized: true).value).to include(added: 1)
       expect(StandardFlags::MCP.tool("add_members").call({ "key" => "beta", "keys" => [ "x" ], "reason" => "x", "normalized" => true }, actor: user))
         .to include("error" => include("code" => "invalid_arguments"))
+    end
+  end
+
+  describe "actor:" do
+    let(:user) { OperationHelpers::User.new(7) }
+
+    let!(:at) do
+      op!(ops::Ramp, :new_checkout, bps: 500)
+      checkpoint.tap { op!(ops::Ramp, :new_checkout, bps: 900) }
+    end
+
+    it "writes as the person who ran it, through the policy, with the same reason" do
+      calls = []
+      StandardFlags.config.authorize = ->(actor, scope, key) { calls << [ actor, scope, key ] }
+      events = events_during { expect(restore(at, keys: %w[new_checkout], apply: true, actor: user)).to be_success }
+      expect(calls).to eq([ [ user, "flags:write", :new_checkout ] ])
+      restored = events.find { |name, _| name == "standard_flags.flag.restored" }.last
+      expect(restored).to include(actor: user, actor_label: "OperationHelpers::User:7", reason: "restore to #{at.utc.iso8601}: bad change")
+      expect(store.rule(:new_checkout).percentage_bps).to eq(500)
+    end
+
+    it "is refused per target when the policy refuses that person" do
+      result = restore(at, keys: %w[new_checkout], apply: true, actor: user)
+      expect(result.code).to eq(:partial_failure)
+      expect(entry(result, :new_checkout)[:error]).to eq("unauthorized: OperationHelpers::User:7 may not flags:write :new_checkout")
+      expect(store.rule(:new_checkout).percentage_bps).to eq(900)
+    end
+
+    it "defaults to the system restore actor and refuses nil" do
+      events = events_during { restore(at, keys: %w[new_checkout], apply: true) }
+      expect(events.filter_map { |_, payload| payload[:actor_label] }.uniq).to eq([ "system:restore" ])
+      expect(restore(at, actor: nil)).to have_attributes(code: :actor_missing)
     end
   end
 end

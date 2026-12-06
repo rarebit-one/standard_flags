@@ -215,6 +215,9 @@ module StandardFlags
 
       def rule_findings(rule)
         findings = []
+        if (reason = Runtime.dropped_reason(rule.key))
+          findings << "rule :#{rule.key} is dropped at load by config.rule_filter (#{reason}); fix the rule or the filter"
+        end
         if @registry.tombstoned?(rule.key)
           findings << "rule :#{rule.key} is for a tombstoned flag"
         elsif !@registry.key?(rule.key)
@@ -399,6 +402,8 @@ module StandardFlags
           readonly revision: number;
           readonly percentage_bps: number | null;
           readonly member_count: number;
+          /** Why config.rule_filter dropped the stored rule at load, or null. */
+          readonly dropped: string | null;
         }
 
         export interface FlagRule {
@@ -416,6 +421,8 @@ module StandardFlags
           readonly member_count: number;
           readonly full_since: string | null;
           readonly last_evaluated_at: string | null;
+          /** Why config.rule_filter dropped the stored rule at load, or null. */
+          readonly dropped: string | null;
         }
 
         export interface FlagSummary {

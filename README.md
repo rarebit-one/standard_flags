@@ -111,7 +111,7 @@ end
 | Kind | Values | Default | Use for |
 |------|--------|---------|---------|
 | `flag` | on / off | off | Temporary release flags: `remove_by:` and `final:` are required. With `permanent: true`, a standing switch instead (see below). |
-| `kill_switch` | on / off | on, fails open | Permanent switches that turn a feature off in an emergency. |
+| `kill_switch` | on / off | on, fails open | Permanent switches that turn a feature off in an emergency. A switch thrown from the database stays thrown if `config.rule_filter` raises ([Policy on stored rules](#policy-on-stored-rules)). |
 | `mode` | declared values | first value | Staged rollouts. Presets: `:sensor` (off/sensor/on), `:cutover` (off/allowlist/all), `:shadow` (off/shadow/enforce); or `values:`. May declare `remove_by:` with `final:`, or `permanent: true`. |
 | `experiment` | declared variants | first variant | Experiments. Resolves to its first variant (list `control` first) unless pinned by ENV or split by a runtime rule's variant weights. |
 | `compat` | on / off | on | Compatibility shims that stay on until they are removed. `until_clients:` declares the client versions that still need it, and makes it a [measured window](#compatibility-windows). |
@@ -437,6 +437,44 @@ object, a cohort attachment that isn't an object, and so on) fails only its
 flag, with `PARSE_ERROR` and `rule_invalid.standard_flags`, like an
 unservable value.
 
+### Policy on stored rules
+
+`config.validate_write` refuses a bad write, but a rule can reach the table
+another way: written before the policy existed, by an older release, or by
+hand. `config.rule_filter` checks every stored rule as the rules load:
+
+```ruby
+config.rule_filter = lambda do |rule, definition|
+  next unless definition&.key == :strict_gates && Rails.env.production?
+
+  "strict_gates may not be on from the database" if [ rule.fallthrough_value, rule.stop_value ].include?("on")
+end
+```
+
+`rule` is the stored `StandardFlags::Runtime::Rule` (values in stored form)
+and `definition` the flag's declaration, or nil for a rule whose flag is not
+declared. Only `nil` or `true` keeps the rule; `false` or a message drops
+it, and any other answer (`:drop`, a Hash, an Array) drops it too and is
+reported once as a malformed verdict. A dropped rule is left out of the
+snapshot, so its flag serves as if no rule were stored (the ENV pin, else the
+code default). It is listed in `Diagnostics.report[:runtime][:dropped]`, its
+flag's `rule_status` is `"dropped"`, the MCP tools' rule (`dropped:`),
+`flags:show` and `flags:stale` say so, the health check warns about it, and
+`rule_dropped.standard_flags` is emitted once per process per flag and
+reason. The filter runs on every load, so a rule that comes back into line
+serves again at the next change. Writes are not filtered: operations read and
+change the stored rule.
+
+**A filter that raises** is reported once and drops the rule (fail closed),
+**except for a kill switch**. A switch thrown from the database during an
+incident is exactly the rule that must keep serving, and dropping it would
+switch the feature back on while the policy code is broken. So a kill
+switch's stored rule is kept when the filter raises (fail open), and the
+health check warns ("config.rule_filter raised IOError for kill switch
+:ai_assistant; its stored rule was kept"); it is listed in the snapshot's
+`filter_failed`. A kill switch the filter answers about normally is dropped
+like any other flag.
+
 ### Without a database
 
 `config.runtime_store` takes any `StandardFlags::Runtime::Store`. The
@@ -595,7 +633,9 @@ numbers all work.
    edit can leave one the read path would refuse. Then
    `standard_flags_state.revision` moves on. Inside the app's own
    transaction it runs in a savepoint and commits with it.
-5. **Audit**, in the same transaction, in its own savepoint (below).
+5. **Write policy and audit**, in the same transaction: `config.validate_write`
+   ([below](#write-policy)), then the audit row in its own savepoint
+   ([Audit](#audit)).
 6. **After the commit**, never while the write's locks are held: the
    process cache is expired (so this process sees the change at once), the
    unit of work's memo is cleared, and the events go out. Inside the app's
@@ -610,7 +650,7 @@ never wait on each other.
 Failures carry a `code`: `:actor_missing`, `:unauthorized`, `:invalid`,
 `:limit_exceeded`, `:unknown_flag`, `:tombstoned_flag`, `:pinned_by_env`,
 `:stale_revision`, `:already_exists` (`CreateCohort` on a taken key),
-`:runtime_rules_off`, `:audit_failed`, `:store_error` (reported) or `:error`
+`:refused` (`config.validate_write`), `:runtime_rules_off`, `:audit_failed`, `:store_error` (reported) or `:error`
 (unexpected, reported). A success means the change committed (or, inside the
 app's transaction, commits with it): a write whose transaction a swallowed
 error aborted fails with `:store_error` instead of reporting a change that
@@ -630,6 +670,53 @@ config.max_keys_per_operation = 1_000
 config.max_cohorts_per_rule = 20
 config.max_conditions_bytes = 64 * 1024
 ```
+
+### Write policy
+
+`config.authorize` decides who may change a flag; `config.validate_write`
+decides what a change may do. It is called inside every write's transaction
+(every operation, and each of [Restore](#restore)'s writes), once the change
+is made and the running rule re-checked, before the audit row. It gets a
+`StandardFlags::Operations::Change`:
+
+| Attribute | |
+|-----------|-|
+| `operation`, `event` | `"ramp"`, `"standard_flags.flag.ramped"` |
+| `key`, `definition` | The flag key and its declaration (nil for a cohort operation) |
+| `cohort` | The cohort key (nil for a flag operation) |
+| `actor`, `reason` | As passed |
+| `before`, `after` | The rule's (or cohort's) state, as in the audit row: values in stored form (`"on"`, `"off"`, `"sensor"`) |
+| `details` | What else the operation reports: `started:`, `unit:`/`value:`/counts for members, `cohort:` for AttachCohort, `restored_to:`. Never unit keys. |
+| `values` | Every value the rule can serve after the change (stop, fallthrough, rollout, weighted variants, cohort and segment values, the value members are added with), whatever its status. An on/off flag's percentage with no rollout value serves `"on"`, so `"on"` is listed. |
+| `status` | The rule's status after the change |
+
+Return `nil`, `true` or `[]` to allow it; `false`, a message, or an Array of
+messages to refuse it. Any other answer (`:deny`, a Hash, `0`) refuses too,
+and is reported once as a malformed verdict, so a typo in a policy never
+lets a write through. A refusal rolls the whole write back (no rule change,
+no revision, no audit row, no event) and fails it with `:refused` and the
+messages. A hook that raises refuses too, and is reported.
+
+```ruby
+config.validate_write = lambda do |change|
+  # Restore puts back a state that was live before; let the break-glass path through.
+  next if change.operation == "restore"
+  next unless Rails.env.production? && change.key == :strict_gates
+
+  "strict_gates goes on through a deploy, not the database" if change.values.include?("on")
+end
+```
+
+The hook gates [Restore](#restore)'s writes too, which is what you want for a
+policy that must hold everywhere, but it means a policy written for day-to-day
+changes can block an incident restore (each refused target shows as
+`refused` inside `:partial_failure`). Check `change.operation == "restore"`,
+as above, for the escape hatch.
+
+`values` lists what a rule names, not what anyone is served now, so a value
+staged on a draft is refused as soon as it is staged. Members already
+stored are not in the audit state; a policy about member values sees only
+the value being added.
 
 ### Audit
 
@@ -680,6 +767,25 @@ as standard_audit's default does. (A failure standard_audit's subscriber
 swallows before it reaches the database can't be seen from outside; it
 reports those itself.)
 
+standard_audit can write rows from a job (`config.async`), which runs after
+the flag change commits, so a crash or a failed job loses the row while the
+change stands. Set `config.synchronous_audit = true` to write flag rows inside
+the change's transaction anyway: the gem wraps its audit write in
+`StandardAudit.batch`, whose buffer is inserted as the block ends (inside the
+savepoint), so the row commits or rolls back with the change, and the
+failure rules above apply to it. Only the gem's own rows are affected; the
+rest of the app keeps writing from jobs. Batched rows are inserted with
+`insert_all!`, as `StandardAudit.batch` always does. It needs standard_audit
+0.12.0 or later, the first release whose notification subscriber buffers into
+`batch`; on an older one the rows go to the job as before, and that is
+reported once.
+It also lets a fail-closed reveal ([Operator tools](#operator-tools-mcp))
+confirm its row while standard_audit is async, where it is otherwise refused.
+
+If you would rather not turn it on, the same thing can be done around a
+call: run the operation inside `StandardAudit.batch { ... }`, and its row is
+inserted, in the app's transaction if there is one, as the block ends.
+
 When standard_audit's subscriber writes the row, the event is published
 inside the transaction, so any other subscriber to it runs there too. In
 every other case the events are published after the commit. Without
@@ -707,7 +813,7 @@ bin/rails flags:stop KEY=new_checkout SERVE=on REASON="winner"
 bin/rails flags:members:add KEY=new_checkout KEYS=42,43 VALUE=on [EXPIRES_AT=2026-12-01T00:00:00Z] REASON="pilot"
 bin/rails flags:members:remove KEY=cohort:staff KEYS=42 REASON="left"
 bin/rails flags:purge REASON="weekly"
-bin/rails flags:restore AT=2026-11-20T09:00:00Z [KEYS=new_checkout,cohort:staff] [APPLY=1] REASON="bad ramp"
+bin/rails flags:restore AT=2026-11-20T09:00:00Z [KEYS=new_checkout,cohort:staff] [APPLY=1] [ACTOR=oncall-a] REASON="bad ramp"
 ```
 
 The default `config.authorize` allows system actors; if you replace it, keep
@@ -791,11 +897,20 @@ restore.call(at: Time.utc(2026, 11, 20, 9), keys: %w[new_checkout cohort:staff],
 - **Skipped**, with a note: ENV-pinned flags, undeclared or tombstoned
   keys, flags with no audit history at T, and what the operations don't do
   (un-stop a rule, clear a percentage, change a rule's salt).
+- **`actor:`** names who ran it (the record, as for any operation). The
+  default is `StandardFlags::Actor.system("restore")`. A named actor goes
+  through `config.authorize` (`flags:write` on each target), so a target the
+  policy refuses fails with `:unauthorized` and is left as it was. From rake,
+  `ACTOR=oncall-a` records `Actor.system("restore:oncall-a")` (a rake task
+  can't load a person's record; it is still a system actor to the policy).
+  ```ruby
+  restore.call(at: Time.utc(2026, 11, 20, 9), apply: true, actor: current_user, reason: "bad ramp")
+  ```
 - **`AT=`** must name its zone (`2026-11-20T09:00:00Z` or `+08:00`); a bare
   local time is refused rather than read in the server's zone.
 
-Restore authorises as the system actor, so it is a console and rake tool,
-not an MCP tool or an admin button.
+By default Restore authorises as the system actor, so it is a console and
+rake tool, not an MCP tool or an admin button.
 
 ## Operator tools (MCP)
 
@@ -2067,6 +2182,7 @@ checks therefore agree on what breaks a shipped build.
 | `runtime_refresh.standard_flags` | Runtime rules reloaded (revision, rule count). |
 | `runtime_stale.standard_flags` | A runtime refresh failed; the last good rules (or code defaults) keep serving. |
 | `rule_invalid.standard_flags` | A stored rule holds something its flag can't serve. |
+| `rule_dropped.standard_flags` | `config.rule_filter` dropped a stored rule at load (key, reason). |
 | `targeting_key_missing.standard_flags` | A rule needs a unit key the context doesn't have. |
 | `change.standard_flags` | An operation's change committed (event, key or cohort, actor label, revision, store revision). The full events are `standard_flags.flag.*` and `standard_flags.cohort.*` ([Audit](#audit)). |
 | `standard_flags.members.revealed` | An operator revealed members' unit keys (actor, reason, target, counts). |
@@ -2117,7 +2233,7 @@ match no flag, a runtime store that can't be reached (flags keep serving
 through a database blip, so this isn't a failure), a stale runtime snapshot,
 prepared statements being off (see [Privacy](#privacy)), a missing
 `standard_flags_state` row, runtime rules for
-undeclared or tombstoned keys, client registry pins that were ignored
+undeclared or tombstoned keys, rules `config.rule_filter` dropped, client registry pins that were ignored
 (pins in force are listed, not warned about), and compat stats that can't
 be read (or `config.track_compat` without runtime rules). standard_health has no
 warning status, so warnings ride on the row (`warnings:`) and the check stays
@@ -2131,7 +2247,8 @@ it is permanent, plus
 forbidden, rejected, legacy and unknown pins and stale flags. With runtime
 rules on it adds each flag's `rule_status` and a `runtime:` section (store,
 readiness, any unreachable error class, store warnings, revision, snapshot
-age, staleness and each rule's status), and
+age, staleness, each rule's status and the rules `config.rule_filter`
+dropped), and
 `flags:list` gains a `rule` column and a header line with the revision and
 age. With a client registry it adds `clients:` (each client's values in
 force, `enforce_on`, the pins that applied and those ignored; a store lookup

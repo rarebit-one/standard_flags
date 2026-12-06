@@ -1,25 +1,50 @@
 require "spec_helper"
 
 # Against a stand-in for the part of standard_audit's public API the gem
-# uses: StandardAudit.config (enabled, subscriptions), StandardAudit.record,
-# and StandardAudit::Operation (audits, audit!, DeclarationError). Each row
-# the stand-in "writes" lands in `rows`, whichever path wrote it.
+# uses: StandardAudit.config (enabled, subscriptions, async),
+# StandardAudit.record, StandardAudit.batch and StandardAudit::Operation
+# (audits, audit!, DeclarationError). Each row the stand-in "writes" lands in
+# `rows`, whichever path wrote it; with `async` set, a row written outside a
+# batch lands in `audit_config.jobs` instead (enqueued, not yet written), and a batch
+# writes its rows as it ends, raising there if writes fail.
 RSpec.describe StandardFlags::Operations::Audit, registry: OperationHelpers::REGISTRY do
   let(:store) { StandardFlags::Runtime::MemoryStore.new }
   let(:rows) { [] }
-  let(:audit_config) { Struct.new(:enabled, :subscriptions, :raise_on_audit_write_error, :fail_writes).new(true, [], false, false) }
+  let(:audit_config) do
+    Struct.new(:enabled, :subscriptions, :raise_on_audit_write_error, :fail_writes, :async, :batch_supported, :jobs, :version)
+          .new(true, [], false, false, false, true, [], "0.16.0")
+  end
   let(:user) { OperationHelpers::User.new(12) }
   let(:subscriptions) { [] }
 
   def install_standard_audit
     rows = self.rows
     config = audit_config
+    persist = lambda do |row|
+      if (buffer = Thread.current[:spec_audit_batch]) then buffer << row
+      elsif config.async then config.jobs << row
+      else
+        raise IOError, "disk full" if config.fail_writes
+
+        rows << row
+      end
+    end
     audit = Module.new do
       define_singleton_method(:config) { config }
       define_singleton_method(:record) do |event, actor: nil, metadata: {}, **|
-        raise IOError, "disk full" if config.fail_writes
+        persist.call({ event: event, actor: actor, metadata: metadata, via: :direct })
+      end
+      if config.batch_supported
+        define_singleton_method(:batch) do |&block|
+          previous = Thread.current[:spec_audit_batch]
+          buffer = Thread.current[:spec_audit_batch] = []
+          block.call
+          raise IOError, "disk full" if config.fail_writes && buffer.any?
 
-        rows << { event: event, actor: actor, metadata: metadata, via: :direct }
+          rows.concat(buffer)
+        ensure
+          Thread.current[:spec_audit_batch] = previous
+        end
       end
     end
     operation = Module.new do
@@ -47,10 +72,11 @@ RSpec.describe StandardFlags::Operations::Audit, registry: OperationHelpers::REG
     end
     operation.const_set(:DeclarationError, Class.new(StandardError))
     audit.const_set(:Operation, operation)
+    audit.const_set(:VERSION, config.version)
     stub_const("StandardAudit", audit)
     config.subscriptions.each do |pattern|
       subscriptions << ActiveSupport::Notifications.subscribe(pattern) do |name, *, payload|
-        rows << { event: name, actor: payload[:actor], metadata: payload.except(:actor), via: :notification }
+        persist.call({ event: name, actor: payload[:actor], metadata: payload.except(:actor), via: :notification })
       end
     end
   end
@@ -305,6 +331,84 @@ RSpec.describe StandardFlags::Operations::Audit, registry: OperationHelpers::REG
         expect(result["revealed"]).to be(true)
         expect(errors.reports.map { |r| r[:error].message }).to eq([ "the audit row for standard_flags.members.revealed was not written (IOError)" ])
       end
+    end
+  end
+
+  describe "config.synchronous_audit" do
+    before { audit_config.async = true }
+
+    def jobs = audit_config.jobs
+
+    it "is off by default: with standard_audit async, the row is left to its job" do
+      install_standard_audit
+      expect(ramp).to be_success
+      expect(rows).to be_empty
+      expect(jobs.map { |r| r[:event] }).to eq([ "standard_flags.flag.ramped" ])
+    end
+
+    it "writes the row inside the write, through StandardAudit.batch, on either path" do
+      StandardFlags.config.synchronous_audit = true
+      install_standard_audit
+      expect(ramp).to be_success
+      audit_config.subscriptions = StandardFlags::Events.auditable
+      install_standard_audit
+      expect(StandardFlags::Operations::Start.call(:new_checkout, actor: user, reason: "go")).to be_success
+      expect(rows.map { |r| [ r[:event], r[:via] ] }).to eq([ [ "standard_flags.flag.ramped", :direct ],
+                                                               [ "standard_flags.flag.started", :notification ] ])
+      expect(jobs).to be_empty
+    end
+
+    it "rolls the change back with its row when the batch fails and the app makes that fatal" do
+      StandardFlags.config.synchronous_audit = true
+      audit_config.fail_writes = true
+      audit_config.raise_on_audit_write_error = true
+      install_standard_audit
+      expect(ramp).to have_attributes(code: :audit_failed)
+      expect(store.rule(:new_checkout)).to be_nil
+      expect(rows + jobs).to be_empty
+    end
+
+    it "does nothing when standard_audit isn't async" do
+      audit_config.async = false
+      StandardFlags.config.synchronous_audit = true
+      install_standard_audit
+      allow(StandardAudit).to receive(:batch).and_call_original
+      expect(ramp).to be_success
+      expect(StandardAudit).not_to have_received(:batch)
+      expect(rows.size).to eq(1)
+    end
+
+    it "falls back to the job, and reports once, on a standard_audit older than 0.12.0 or without batch" do
+      StandardFlags.config.synchronous_audit = true
+      audit_config.version = "0.11.3"
+      install_standard_audit
+      errors = collect_errors { 2.times { ramp } }
+      expect(jobs.size).to eq(2)
+      expect(errors.reports.map { |r| r[:error].message }.grep(/synchronous_audit/))
+        .to eq([ "config.synchronous_audit needs standard_audit 0.12.0 or later; audit rows are written from a job" ])
+      audit_config.version = "0.16.0"
+      audit_config.batch_supported = false
+      install_standard_audit
+      expect(described_class.batch_supported?).to be(false)
+    end
+
+    it "lets a fail-closed reveal go ahead, its row written and read back" do
+      StandardFlags.config.synchronous_audit = true
+      audit_config.raise_on_audit_write_error = true
+      install_standard_audit
+      store.put_rule(:new_checkout, status: :running)
+      store.add_member(rule: :new_checkout, unit: :account, unit_key: "acct-7731", value: true)
+      result = StandardFlags::MCP.tool("list_members").call({ "key" => "new_checkout", "reveal" => true, "reason" => "support" }, actor: user)
+      expect(result["revealed"]).to be(true)
+      expect(rows.map { |r| r[:event] }).to eq([ "standard_flags.members.revealed" ])
+      expect(jobs).to be_empty
+    end
+
+    it "writes a plain reveal's row synchronously too" do
+      StandardFlags.config.synchronous_audit = true
+      install_standard_audit
+      described_class.record_read(StandardFlags::Events::MEMBERS_REVEALED, { actor: user, reason: "support", key: :new_checkout })
+      expect(rows.map { |r| r[:event] }).to eq([ "standard_flags.members.revealed" ])
     end
   end
 

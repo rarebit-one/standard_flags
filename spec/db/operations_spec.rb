@@ -174,6 +174,16 @@ RSpec.describe "the write path on Postgres", :db, registry: OperationHelpers::RE
     expect([ models::Rule.count, models::Membership.count, revision ]).to eq([ 0, 0, 0 ])
   end
 
+  it "rolls back a write config.validate_write refuses, members included, and keeps the host's transaction usable" do
+    StandardFlags.config.validate_write = ->(change) { "no members today" if change.operation == "add_members" }
+    models::Record.transaction do
+      expect(op(ops::AddMembers, :new_checkout, keys: %w[1 2]).code).to eq(:refused)
+      op!(ops::Ramp, :new_checkout, bps: 100)
+    end
+    # The refused write's revision number came from the sequence, so it is skipped, not reused.
+    expect([ models::Rule.pluck(:percentage_bps), models::Membership.count, revision ]).to eq([ [ 100 ], 0, 2 ])
+  end
+
   it "reports a database error without the driver's message, which can quote a unit key" do
     allow(StandardFlags::Runtime::ActiveRecordStore::Transaction).to receive(:new).and_wrap_original do |original|
       original.call.tap do |tx|

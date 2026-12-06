@@ -30,6 +30,11 @@ module StandardFlags
         @store || Runtime.store
       end
 
+      def dropped_line(rule)
+        reason = Runtime.dropped_reason(rule.key)
+        reason ? [ "  dropped at load by config.rule_filter (#{reason}): serving as if no rule were stored" ] : []
+      end
+
       def rule_lines(definition)
         return [ "  runtime rules are off" ] unless Runtime.enabled?
 
@@ -45,7 +50,8 @@ module StandardFlags
           "  conditions: #{rule.conditions.empty? ? '-' : JSON.generate(rule.conditions)}",
           "  cohorts: #{rule.cohort_attachments.empty? ? '-' : rule.cohort_attachments.map { |k, v| "#{k} → #{v}" }.join(', ')}",
           "  members: #{rule.member_count}",
-          "  last evaluated: #{rule.last_evaluated_at&.utc&.iso8601 || '-'}" ]
+          "  last evaluated: #{rule.last_evaluated_at&.utc&.iso8601 || '-'}",
+          *dropped_line(rule) ]
       rescue StandardError => e
         [ "  rule: could not read the store (#{(e.cause_class if e.is_a?(Runtime::StoreError)) || e.class})" ]
       end
@@ -131,7 +137,9 @@ module StandardFlags
         return refuse(:restore, "AT= must be an ISO 8601 time with a zone (Z or an offset), e.g. 2026-11-20T09:00:00Z") unless at
 
         keys = fetch("KEYS")&.split(",")&.map(&:strip)
-        result = Operations::Restore.call(at: at, reason: reason, keys: keys, apply: @env["APPLY"] == "1", registry: @registry)
+        actor = fetch("ACTOR")
+        result = Operations::Restore.call(at: at, reason: reason, keys: keys, apply: @env["APPLY"] == "1", registry: @registry,
+                                          actor: actor ? Actor.system("restore:#{actor}") : Operations::Restore::ACTOR)
         return refuse_result("flags:restore", result) if result.value.nil?
 
         Outcome.new(ok: result.success?, message: restore_lines(result).join("\n"))
