@@ -22,6 +22,12 @@ require "standard_flags"
 #   with_cohort(:staff, unit: :account, members: [ a, b ])
 #   with_rule(:new_checkout, cohorts: { staff: true })
 #
+# A table proving a flag reads a legacy variable as the code it replaces did
+# (StandardFlags::Testing::LegacyEquivalence):
+#
+#   expect_legacy_equivalence(:ai_assistant, var: "ACME_LEGACY_DISABLED", values: [ nil, "true", "1" ],
+#                             environments: %w[staging production]) { |value, _env| value != "true" }
+#
 # Overrides are the first evaluation layer, so they beat `forbidden_in:`
 # guards, ENV pins and defaults: prove a guard with a real ENV pin, not an
 # override. Runtime rules sit below overrides and pins, so `with_flag` beats
@@ -57,6 +63,18 @@ module StandardFlags
 
     def with_cohort(key, unit:, members: [], expires_at: nil, archived: false)
       StandardFlags::Testing.cohort(key, unit: unit, members: members, expires_at: expires_at, archived: archived)
+    end
+
+    # Fails, printing the table, unless the flag answers as the old reader
+    # (the block) does for every value of `var` in every environment. See
+    # StandardFlags::Testing::LegacyEquivalence.
+    #
+    #   expect_legacy_equivalence(:ai_assistant, var: "ACME_LEGACY_DISABLED", values: [ nil, "true", "1" ],
+    #                             environments: %w[staging production]) { |value, _env| value != "true" }
+    def expect_legacy_equivalence(key, var:, values:, environments:, &old_reader)
+      table = StandardFlags::Testing::LegacyEquivalence.check(key, var: var, values: values, environments: environments, &old_reader)
+      expect(table.mismatches).to be_empty, -> { "#{key} differs from the legacy reader of #{var}:\n#{table.render}" }
+      table
     end
 
     private

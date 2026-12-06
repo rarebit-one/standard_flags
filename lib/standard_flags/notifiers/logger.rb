@@ -28,7 +28,7 @@ module StandardFlags
           [ :warn, "ignored #{payload[:env_var]} for :#{payload[:key]}: expected one of #{Array(payload[:expected]).join('/')}" ]
         when "forbidden"
           [ :warn, "#{payload[:env_var]} pins :#{payload[:key]} on in #{payload[:env]}, where it is forbidden; forced off" ]
-        when "legacy_env" then [ :warn, legacy_message(payload) ]
+        when "legacy_env" then [ payload[:planned_until] ? :info : :warn, legacy_message(payload) ]
         when "sensor"
           [ :info, "sensor :#{payload[:key]} (#{payload[:mode]}) observed#{" #{payload[:error_class]}" if payload[:error_class]}" ]
         when "evaluate"
@@ -56,7 +56,11 @@ module StandardFlags
       end
 
       def legacy_message(payload)
-        message = "legacy #{payload[:env_var]} for :#{payload[:key]} is deprecated; rename it to #{payload[:canonical]}"
+        message = if payload[:planned_until]
+          "legacy #{payload[:env_var]} for :#{payload[:key]} is planned for rename to #{payload[:canonical]} by #{payload[:planned_until]}"
+        else
+          "legacy #{payload[:env_var]} for :#{payload[:key]} is deprecated; rename it to #{payload[:canonical]}"
+        end
         payload[:shadowed] ? "#{message} (currently ignored: another pin wins)" : message
       end
 

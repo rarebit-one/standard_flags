@@ -1,7 +1,12 @@
 namespace :flags do
-  desc "List every declared flag with its current value, reason and source"
+  desc "List every declared flag with its current value, reason and source; ENVS=staging,production (or all) lists code defaults per environment"
   task list: :environment do
-    puts StandardFlags::Tooling::List.new.render
+    envs = ENV["ENVS"].to_s.strip
+    environments = if envs.empty? then nil
+    elsif envs == "all" then :all
+    else envs.split(",").map(&:strip).reject(&:empty?)
+    end
+    puts StandardFlags::Tooling::List.new(environments: environments).render
   end
 
   desc "List flags past their remove_by date, and stale runtime rules and memberships"

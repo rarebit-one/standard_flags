@@ -10,8 +10,9 @@ module StandardFlags
   #
   # * Fails when a `forbidden_in` flag is pinned on in this environment, or
   #   when runtime rules are on and their tables are missing.
-  # * Warns on unparseable pins, legacy env names in use (deprecated), flags
-  #   past remove_by, STANDARD_FLAGS_* variables that match no flag, a
+  # * Warns on unparseable pins, legacy env names in use (deprecated, unless
+  #   the flag's env_legacy_until: date for a planned rename hasn't passed),
+  #   flags past remove_by, STANDARD_FLAGS_* variables that match no flag, a
   #   runtime-rule store that can't be reached, a stale runtime-rule
   #   snapshot, store warnings (such as prepared statements being off), and
   #   rules for undeclared or tombstoned keys.
