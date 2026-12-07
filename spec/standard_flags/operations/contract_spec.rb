@@ -59,7 +59,7 @@ RSpec.describe StandardFlags::Operations, registry: OperationHelpers::REGISTRY d
       if flag_target
         it "refuses a flag an ENV pin decides, naming the variable and not its value" do
           var = "STANDARD_FLAGS_#{target.to_s.upcase}"
-          pinned = { new_checkout: "true", home_hero: "privacy", strict_gates: "sensor" }.fetch(target)
+          pinned = { new_checkout: "true", home_hero: "privacy", strict_gates: "sensor", imported_hero: "savings" }.fetch(target)
           StandardFlags.config.env_source = { var => pinned }
           revision = store.revision
 

@@ -101,6 +101,39 @@ module StandardFlags
     #                                 aren't counted. nil when the store
     #                                 doesn't keep first exposures (optional;
     #                                 the default).
+    # * import_exposures(rule_id:, epoch:, unit:, dry_run:) { |import| }
+    #                               — copies exposures from elsewhere
+    #                                 (Exposures::Import). With `dry_run`, the
+    #                                 block only reads: no lock, no
+    #                                 transaction, nothing written. Otherwise
+    #                                 it runs in one transaction (a savepoint
+    #                                 inside the host's) holding the rule
+    #                                 row's lock, as claims take it first, so
+    #                                 neither can deadlock the other; the
+    #                                 rule's counts are rebuilt from the
+    #                                 ledger if it inserted anything; and
+    #                                 anything the block raises rolls it all
+    #                                 back. Returns the block's value.
+    #                                 `import` answers:
+    #   * insert(rows)              — `rows` is `[[unit_key, value,
+    #                                 exposed_at], ...]`, unit keys unique:
+    #                                 inserts each unless the unit has a row
+    #                                 (ON CONFLICT DO NOTHING), its
+    #                                 first_exposed_at (where kept) its
+    #                                 exposed_at, in one statement; in a dry
+    #                                 run, one read and no insert. Returns
+    #                                 `{ unit_key => [value, exposed_at,
+    #                                 inserted] }`: the row each unit has (the
+    #                                 one it already had), or the new one
+    #                                 (that a dry run would insert).
+    #   * count(after:)             — rows of the rule's epoch, exposed after
+    #                                 `after` when given.
+    #   * state                     — `[exposure_epoch, lock_version,
+    #                                 weight_history]` of the rule, read under
+    #                                 the lock when applying.
+    #   * isolated { } / after_commit { }
+    #                               — as a write's transaction (apply only),
+    #                                 for the import's audit row.
     #
     # The write path (StandardFlags::Operations) calls `write`, which runs
     # its block in one transaction and yields a store-specific transaction
@@ -293,6 +326,10 @@ module StandardFlags
 
       def first_seen_counts(rule_id:, epoch:, since:, before: nil) # rubocop:disable Lint/UnusedMethodArgument
         nil
+      end
+
+      def import_exposures(rule_id:, epoch:, unit:, dry_run:) # rubocop:disable Lint/UnusedMethodArgument
+        raise StoreError, "#{self.class} does not keep exposures"
       end
     end
   end

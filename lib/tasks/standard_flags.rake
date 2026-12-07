@@ -73,6 +73,30 @@ namespace :flags do
     end
   end
 
+  # Copies an existing exposure ledger (config.exposure_source) into its
+  # flag's current epoch and prints the verification report. A dry run by
+  # default: it reads and reports, taking no lock and writing nothing.
+  # APPLY=1 copies, as StandardFlags::Actor.system("rake"), with REASON= in
+  # its audit row. Exits 1 when the copy isn't verified.
+  desc "Import exposures from config.exposure_source SOURCE=: [SINCE=<ISO 8601> (only rows newer)] [DRY_RUN=1 | APPLY=1 REASON=] [BATCH=1000]"
+  task import_exposures: :environment do
+    source = ENV["SOURCE"].to_s.strip
+    abort "flags:import_exposures: SOURCE= is required" if source.empty?
+    abort "flags:import_exposures: pass DRY_RUN=1 or APPLY=1, not both" if ENV["DRY_RUN"] == "1" && ENV["APPLY"] == "1"
+
+    since = ENV["SINCE"].to_s.strip
+    batch = ENV["BATCH"].to_s.strip
+    report = begin
+      StandardFlags::Exposures::Import.call(source, since: since.empty? ? nil : since, apply: ENV["APPLY"] == "1",
+                                                    batch_size: batch.empty? ? StandardFlags::Exposures::Import::BATCH : Integer(batch, 10),
+                                                    actor: StandardFlags::Actor.system("rake"), reason: ENV["REASON"])
+    rescue ArgumentError, StandardFlags::Runtime::StoreError, StandardFlags::Exposures::Import::Changed => e
+      abort "flags:import_exposures: #{e.message}"
+    end
+    puts report.render
+    exit 1 unless report.verified?
+  end
+
   desc "Check flag references: fail on undeclared keys, warn on unreferenced flags"
   task refs: :environment do
     refs = StandardFlags::Tooling::Refs.new(root: Rails.root)

@@ -305,6 +305,102 @@ module StandardFlags
         end
       end
 
+      # See Store#import_exposures. Errors from the database are raised as
+      # StoreError naming only their class; anything else the block raises
+      # is raised as it is, and rolls an apply back.
+      def import_exposures(rule_id:, epoch:, unit:, dry_run:)
+        return yield ImportCheck.new(self, rule_id, epoch) if dry_run
+
+        result = nil
+        Models::Record.transaction(requires_new: true) do
+          guard("exposure import") { Models::Record.with_connection { |connection| lock_rule_for_claim(connection, rule_id) } }
+          importer = Importer.new(self, rule_id, epoch, unit)
+          result = yield importer
+          guard("exposure import") { Models::Rule.where(id: rule_id).update_all("exposure_counts = #{RECOUNT}") } if importer.inserted.positive?
+        end
+        result
+      end
+
+      # What a dry run and an apply both read. @api private
+      module ImportReads
+        def count(after: nil)
+          @store.send(:guard, "exposure import") do
+            scope = Models::Exposure.where(rule_id: @rule_id, epoch: @epoch)
+            scope = scope.where(Models::Exposure.arel_table[:exposed_at].gt(after)) if after
+            scope.count
+          end
+        end
+
+        def state
+          @store.send(:guard, "exposure import") do
+            columns = [ EPOCH_COLUMN, :lock_version ]
+            columns << :weight_history if @store.experiment_columns?
+            epoch, lock_version, history = Models::Rule.where(id: @rule_id).pick(*columns)
+            [ epoch, lock_version, Values.deep_freeze(history || []) ]
+          end
+        end
+      end
+
+      # A dry run's reads: the rows the units have, no lock, nothing written.
+      # @api private
+      class ImportCheck
+        include ImportReads
+
+        def initialize(store, rule_id, epoch)
+          @store = store
+          @rule_id = rule_id
+          @epoch = epoch
+        end
+
+        def insert(rows)
+          return {} if rows.empty?
+
+          found = @store.send(:guard, "exposure import") do
+            Models::Exposure.where(rule_id: @rule_id, epoch: @epoch, unit_key: rows.map(&:first))
+                            .pluck(:unit_key, :value, :exposed_at).to_h { |unit_key, value, at| [ unit_key, [ value, at, false ] ] }
+          end
+          rows.to_h { |unit_key, value, at| [ unit_key, found.fetch(unit_key) { [ value, at, true ] } ] }
+        end
+      end
+
+      # An apply's writes, inside its locked transaction. @api private
+      class Importer
+        include ImportReads
+
+        attr_reader :inserted
+
+        def initialize(store, rule_id, epoch, unit)
+          @store = store
+          @rule_id = rule_id
+          @epoch = epoch
+          @unit = unit
+          @inserted = 0
+        end
+
+        def insert(rows)
+          return {} if rows.empty?
+
+          @store.send(:guard, "exposure import") do
+            sql, binds = @store.send(:import_sql, @rule_id, @epoch, @unit, rows)
+            Models::Record.with_connection do |connection|
+              connection.exec_query(sql, "StandardFlags exposure import", binds, prepare: false).cast_values.to_h do |unit_key, value, at, inserted|
+                @inserted += 1 if inserted
+                [ unit_key, [ value, at, inserted ] ]
+              end
+            end
+          end
+        end
+
+        # For the audit row, as a write's transaction gives them.
+        def isolated(&)
+          Models::Record.transaction(requires_new: true, &)
+        end
+
+        def after_commit(&)
+          Models::Record.current_transaction.after_commit(&)
+        end
+      end
+
       # With prepared statements off (common behind a transaction-mode
       # pooler), bind values are inlined into the SQL text, so unit keys reach
       # SQL logs, notification payloads and APM spans unfiltered.
@@ -731,6 +827,48 @@ module StandardFlags
           SELECT unit_key, value FROM claimed
         SQL
         [ sql, claim_binds(rule_id, epoch, unit, entries) ]
+      end
+
+      # [sql, binds] for Importer#insert: the rows inserted unless the unit
+      # has one, then, per input row, the row the unit now has. The join
+      # reads the statement's snapshot, so a unit it inserted shows no
+      # existing row and takes its input. $1 rule_id, $2 epoch, $3 unit,
+      # then unit_key, value and exposed_at per row.
+      def import_sql(rule_id, epoch, unit, rows)
+        id_type = Models::Exposure.columns_hash.fetch("rule_id").sql_type
+        values = rows.each_index.map { |i| "($#{4 + (3 * i)}::text, $#{5 + (3 * i)}::text, $#{6 + (3 * i)}::timestamp)" }
+        first_column, first_value = first_seen? ? [ ", first_exposed_at", ", exposed_at" ] : [ "", "" ]
+        sql = <<~SQL.squish
+          WITH input (unit_key, value, exposed_at) AS (VALUES #{values.join(', ')}),
+          inserted AS (
+            INSERT INTO standard_flags_exposures (rule_id, epoch, unit, unit_key, value, exposed_at#{first_column})
+            SELECT $1::#{id_type}, $2::integer, $3::text, unit_key, value, exposed_at#{first_value} FROM input
+            ON CONFLICT (rule_id, epoch, unit_key) DO NOTHING
+            RETURNING unit_key
+          )
+          SELECT input.unit_key, COALESCE(existing.value, input.value), COALESCE(existing.exposed_at, input.exposed_at),
+                 inserted.unit_key IS NOT NULL
+          FROM input
+          LEFT JOIN inserted ON inserted.unit_key = input.unit_key
+          LEFT JOIN standard_flags_exposures existing
+            ON existing.rule_id = $1::#{id_type} AND existing.epoch = $2::integer AND existing.unit_key = input.unit_key
+        SQL
+        [ sql, import_binds(rule_id, epoch, unit, rows) ]
+      end
+
+      def import_binds(rule_id, epoch, unit, rows)
+        bind = ->(name, value, type) { ::ActiveRecord::Relation::QueryAttribute.new(name, value, type) }
+        exposure = Models::Exposure
+        [
+          bind.call("rule_id", rule_id, exposure.type_for_attribute(:rule_id)),
+          bind.call("epoch", epoch, exposure.type_for_attribute(:epoch)),
+          bind.call("unit", unit.to_s, exposure.type_for_attribute(:unit)),
+          *rows.flat_map do |unit_key, value, exposed_at|
+            [ bind.call("unit_key", unit_key.to_s, exposure.type_for_attribute(:unit_key)),
+              bind.call("value", value.to_s, exposure.type_for_attribute(:value)),
+              bind.call("exposed_at", exposed_at, exposure.type_for_attribute(:exposed_at)) ]
+          end
+        ]
       end
 
       def claim_binds(rule_id, epoch, unit, entries)
