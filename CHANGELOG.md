@@ -143,6 +143,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Store interface: `exposure_scope`, `count_exposures`, `weight_history`,
   `first_seen_counts` (optional; nil without first exposures) and
   `experiment_columns?` (optional; false keeps no history).
+- **Experiment import.** `Operations::ImportExperiment` creates the rule of
+  an experiment that ran elsewhere: hash version 1 with the old salt (the
+  flag must declare `bucketing: { version: 1, salt: }` with it), the given
+  status, whole-percent weights × 100, an optional stop value, exposure
+  epoch 1, and the weight history it served (`since:` and `history:`), so
+  sample ratio checks test each period against its own weights. Audited as
+  `standard_flags.flag.imported`.
+- **`flags:import_exposures SOURCE= [SINCE=] [DRY_RUN=1 | APPLY=1]
+  [BATCH=]`** (`Exposures::Import`) copies an app's existing ledger, named
+  with `config.exposure_source` (an ActiveRecord relation read in batches,
+  or any Enumerable of rows), into the flag's current epoch: batched
+  `INSERT … ON CONFLICT DO NOTHING`, exposed_at kept as exposed_at and
+  first_exposed_at, in one transaction holding the rule row's lock that a
+  dry run (the default) rolls back. `SINCE=` copies only newer rows. It
+  prints a verification report with no unit key: rows inserted, already
+  present, conflicting, duplicated and rejected; counts per value of the
+  source and of the ledger's rows for the same units (through
+  `count_filter`); a SHA-256 of each side over the sorted rows; and the
+  rows whose value isn't what the rule's buckets assign under the weights
+  at their exposed_at. Exits 1 unless the digests match with nothing
+  rejected.
+- Store interface: `import_exposures(rule_id:, epoch:, unit:, dry_run:)`
+  (optional), in both stores.
 
 ### Changed
 

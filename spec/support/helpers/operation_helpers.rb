@@ -14,6 +14,8 @@ module OperationHelpers
     instance_eval(&RuntimeHelpers::REGISTRY)
     flag :legacy_ramp, owner: "payments", remove_by: "2027-01-01", final: true, unit: :account,
                        bucketing: { version: 1, salt: "legacy-salt" }
+    experiment :imported_hero, owner: "growth", variants: %w[control savings privacy], unit: :account,
+                               bucketing: { version: 1, salt: "hero-import" }
     tombstone :old_banner, removed: "2026-01-01"
   end
 
@@ -47,7 +49,10 @@ module OperationHelpers
     [ "ArchiveCohort", Ops::ArchiveCohort, "staff", {}, nil, "standard_flags.cohort.archived" ],
     [ "SetWeights", Ops::SetWeights, :home_hero, { weights: { "control" => 2_000, "savings" => 8_000 } }, SPLIT, "standard_flags.flag.weights_set" ],
     [ "Restart", Ops::Restart, :home_hero, { fresh: true }, PAUSED_SPLIT, "standard_flags.flag.restarted" ],
-    [ "SetDescription", Ops::SetDescription, :home_hero, { description: "Hero copy test" }, nil, "standard_flags.flag.described" ]
+    [ "SetDescription", Ops::SetDescription, :home_hero, { description: "Hero copy test" }, nil, "standard_flags.flag.described" ],
+    [ "ImportExperiment", Ops::ImportExperiment, :imported_hero,
+      { salt: "hero-import", status: "running", weights: { control: 34, savings: 33, privacy: 33 }, since: Time.utc(2026, 10, 20, 9) },
+      nil, "standard_flags.flag.imported" ]
   ].freeze
 
   def system_actor

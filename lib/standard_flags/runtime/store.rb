@@ -101,6 +101,28 @@ module StandardFlags
     #                                 aren't counted. nil when the store
     #                                 doesn't keep first exposures (optional;
     #                                 the default).
+    # * import_exposures(rule_id:, epoch:, unit:, dry_run:) { |import| }
+    #                               — copies exposures from elsewhere
+    #                                 (Exposures::Import): runs the block in
+    #                                 one transaction (a savepoint inside the
+    #                                 host's) holding the rule row's lock, as
+    #                                 claims take it first, so neither can
+    #                                 deadlock the other; then rebuilds the
+    #                                 rule's counts from the ledger, and rolls
+    #                                 the lot back when `dry_run`. Returns the
+    #                                 block's value. The block may raise,
+    #                                 which rolls back too. `import` answers:
+    #   * insert(rows)              — `rows` is `[[unit_key, value,
+    #                                 exposed_at], ...]`, unit keys unique:
+    #                                 inserts each unless the unit has a row
+    #                                 (ON CONFLICT DO NOTHING), its
+    #                                 first_exposed_at (where kept) its
+    #                                 exposed_at, in one statement. Returns
+    #                                 `{ unit_key => [value, exposed_at,
+    #                                 inserted] }`: the row each unit now has
+    #                                 (the one it already had, or the new one).
+    #   * count(after:)             — rows of the rule's epoch, exposed after
+    #                                 `after` when given.
     #
     # The write path (StandardFlags::Operations) calls `write`, which runs
     # its block in one transaction and yields a store-specific transaction
@@ -293,6 +315,10 @@ module StandardFlags
 
       def first_seen_counts(rule_id:, epoch:, since:, before: nil) # rubocop:disable Lint/UnusedMethodArgument
         nil
+      end
+
+      def import_exposures(rule_id:, epoch:, unit:, dry_run:) # rubocop:disable Lint/UnusedMethodArgument
+        raise StoreError, "#{self.class} does not keep exposures"
       end
     end
   end

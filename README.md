@@ -803,8 +803,9 @@ config.count_filter = ->(counts, key:) { counts.transform_values { |n| n < 3 ? n
 ```
 
 It gets `{ value => count }` and returns the same keys with a count to show
-or nil to suppress. The MCP experiment tools, the admin experiment page and
-`flags:exposures:reconcile` print only what it returns. Every table one
+or nil to suppress. The MCP experiment tools, the admin experiment page,
+`flags:exposures:reconcile` and `flags:import_exposures` print only what it
+returns. Every table one
 surface shows is filtered together: the epoch's counts, each period's, and
 the exposures outside every period (which a subtraction would show). A
 value suppressed or changed in any of them is suppressed in all, so no
@@ -814,6 +815,89 @@ status that follows from the counts alone (`thin`, or a weight-0 variant
 exposed) shows as `suppressed`. A filter
 that raises suppresses everything, reported once. Member counts and compat
 counts are operational and aren't filtered.
+
+#### Importing an experiment
+
+An experiment that already ran in another system can move into the gem
+without moving any unit, provided that system bucketed the way hash
+version 1 does: SHA-256 of `"salt:unit_key"`, first 15 hex digits, mod
+10,000, with whole-percent weights laid out in the variants' order. Declare
+the experiment with that salt and the same variant order, create its rule,
+then copy its exposures:
+
+```ruby
+# config/flags.rb
+experiment :home_hero, owner: "growth", variants: %w[control savings privacy], unit: :visitor,
+                       bucketing: { version: 1, salt: "home_hero" }
+
+# config/initializers/standard_flags.rb
+StandardFlags.configure do |config|
+  config.exposure_source(:hero_ledger, key: :home_hero,
+                         columns: { unit_key: "visitor_id", value: "variant", exposed_at: "created_at" }) do |since|
+    LegacyExposure.where(experiment_key: "home_hero")   # or any Enumerable of rows
+  end
+end
+
+# once, from a console or a migration script
+StandardFlags::Operations::ImportExperiment.call(
+  :home_hero, actor: StandardFlags::Actor.system("import"), reason: "move from the old engine",
+  salt: "home_hero", status: "running", weights: { control: 34, savings: 33, privacy: 33 },
+  since: Time.utc(2026, 11, 4, 4, 13, 2),                       # when these weights started serving
+  history: [ { since: Time.utc(2026, 10, 1), weights: { control: 50, savings: 50, privacy: 0 } } ]
+)
+```
+
+```sh
+bin/rails flags:import_exposures SOURCE=hero_ledger                     # dry run: imports, reports, rolls back
+bin/rails flags:import_exposures SOURCE=hero_ledger APPLY=1
+bin/rails flags:import_exposures SOURCE=hero_ledger SINCE=2026-12-01T00:00:00Z APPLY=1   # the rows written since
+bin/rails flags:import_exposures SOURCE=hero_ledger                     # confirming dry run: 0 inserted, verified
+```
+
+**ImportExperiment** (`flags:write`) creates the rule as it was: hash
+version 1 with the given salt, the status (a stopped one needs
+`stop_value:`), the weights × 100, exposure epoch 1, and the weight history
+(`history:` then the current weights from `since:`), so the sample ratio
+check tests each period against what served it. It is refused unless the
+flag is an experiment declaring `bucketing: { version: 1, salt: }` with that
+salt (so `Restart(fresh: true)`, which would re-roll it, is refused too),
+the store has the exposures and experiment columns migrations, and the flag
+has no stored rule yet. Audited as `standard_flags.flag.imported`.
+
+**The exposure import** inserts each source row unless the unit already
+has one (`INSERT … ON CONFLICT DO NOTHING`, `BATCH=` rows per statement,
+1,000 by default), keeping its exposed_at as the row's exposed_at and
+first_exposed_at, so importing again inserts nothing and `SINCE=` adds only
+what is newer (a relation is filtered on its `exposed_at` column; the block
+gets the cutoff too). The whole import runs in one transaction holding the
+rule row's lock: claims on that experiment wait for it (a dry run's too),
+and none can deadlock with it. A dry run, or a source that raises, rolls
+it all back. Both sides' rows are sorted in memory, one short string each.
+
+The report never shows a unit key:
+
+- rows read, inserted, already present (the same row), conflicting (the
+  unit holds a different row, which is never overwritten), duplicated in
+  the source and rejected (a blank key, a value the flag doesn't declare,
+  no exposed_at), the rejected listed by time and value;
+- the ledger's rows in the epoch, and how many no source row matched
+  (claims made since the cut-over, say);
+- counts per value of the source and of the ledger's rows for the same
+  units, through `config.count_filter` (when it suppresses a cell, the
+  totals are left out too);
+- a SHA-256 of each side: each row as the JSON array
+  `["unit_key","value","2026-11-04T04:13:02.123456Z"]` (UTC, microseconds)
+  plus a newline, the lines sorted bytewise. Equal digests mean the ledger
+  holds exactly the source's rows; compute the same over the old table to
+  check the source itself;
+- every row whose value isn't what the rule's buckets assign under the
+  weights in force at its exposed_at, and those exposed before the first
+  period, listed by time, value and expected value. They are imported all
+  the same: the unit was served that value and keeps it. A `log_exposure:`
+  flag, a rule with a percentage, or a weight history with an unknown
+  period isn't checked, and the report says why.
+
+It exits 1 unless the digests match and nothing was rejected.
 
 **Upgrading.** Until the exposures migration has run, the store reports
 no ledger. Experiments then serve as they did before (hashed on every read,
@@ -1028,7 +1112,7 @@ state before and after, without members, and publishes one event:
 |-------|-----------|
 | `standard_flags.flag.started` / `.paused` / `.stopped` | Start, Pause, Stop |
 | `standard_flags.flag.ramped` / `.variants_set` / `.value_set` / `.conditions_set` | Ramp, SetVariants, SetValue, SetConditions |
-| `standard_flags.flag.weights_set` / `.restarted` / `.described` | SetWeights, Restart (with `fresh` and `epoch`), SetDescription |
+| `standard_flags.flag.weights_set` / `.restarted` / `.described` / `.imported` | SetWeights, Restart (with `fresh` and `epoch`), SetDescription, ImportExperiment (with the weight history) |
 | `standard_flags.flag.members_added` / `.members_removed` | AddMembers, RemoveMembers on a rule |
 | `standard_flags.cohort.created` / `.archived` / `.attached` / `.detached` | the cohort operations |
 | `standard_flags.cohort.members_added` / `.members_removed` | AddMembers, RemoveMembers on a cohort |
@@ -2532,6 +2616,7 @@ checks therefore agree on what breaks a shipped build.
 | `bin/rails flags:restore AT=` | Rules and memberships as they were at `AT`, from the audit log; a dry run unless `APPLY=1` ([Restore](#restore)). |
 | `bin/rails flags:exposures:reconcile [KEYS=a,b]` | Rebuilds each rule's `exposure_counts` from the exposure ledger and prints the rules that had drifted ([Experiments and exposures](#experiments-and-exposures)). |
 | `bin/rails flags:exposures:purge` | Deletes stopped rules' exposures past `config.exposure_retention`; never a running or paused rule's. |
+| `bin/rails flags:import_exposures SOURCE= [SINCE=] [DRY_RUN=1 \| APPLY=1] [BATCH=]` | Copies an existing exposure ledger (`config.exposure_source`) into its flag's current epoch and prints a verification report; a dry run unless `APPLY=1`, exits 1 unless verified ([Importing an experiment](#importing-an-experiment)). |
 | `bin/rails flags:refs` | Scans `config.refs_paths` (default `app lib config`) for `on?(:k`, `off?(:k`, `mode(:k`, `variant(:k`, `evaluate(:k`, `requires_flag :k` and string keys. Exits non-zero for undeclared or tombstoned keys; warns for declared flags nothing reads. Run it in CI. |
 | `bin/rails standard_flags:manifest` | Writes `config/flags.manifest.json` (version 2): audiences, and per flag its wire names per audience, kind, type, values, defaults, `min_client` and lifecycle; tombstones with their deprecated wires. Deterministic. Commit it ([The manifest](#the-manifest-version-2)). |
 | `bin/rails standard_flags:manifest:check BASE= [BASE_OPTIONAL=1]` | Exits 1 when the committed manifest is stale or missing. Exits 2 when a wire the baseline told a client is gone without a tombstone, a wire changed type, a public audience went private, `BASE` is unavailable, or a manifest can't be read ([Checking it in server CI](#checking-it-in-server-ci)). |

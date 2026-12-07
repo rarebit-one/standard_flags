@@ -327,6 +327,42 @@ module StandardFlags
         end
       end
 
+      # See Store#import_exposures. Holds the store's lock throughout; the
+      # ledger is put back as it was when `dry_run` or the block raises.
+      # Each insert counts as one `reads[:import_exposures]`.
+      def import_exposures(rule_id:, epoch:, unit:, dry_run:)
+        @mutex.synchronize do
+          saved = [ @exposures.dup, @first_exposed.dup, @exposure_counts.to_h { |id, epochs| [ id, epochs.transform_values(&:dup) ] } ]
+          begin
+            result = yield Importer.new(self, rule_id, epoch, unit)
+            recount_exposures(rule_id)
+          rescue Exception # rubocop:disable Lint/RescueException -- any raise rolls the import back, then re-raises
+            restore_ledger(*saved)
+            raise
+          end
+          restore_ledger(*saved) if dry_run
+          result
+        end
+      end
+
+      # One import's writes (see Store#import_exposures). @api private
+      class Importer
+        def initialize(store, rule_id, epoch, unit)
+          @store = store
+          @rule_id = rule_id
+          @epoch = epoch
+          @unit = unit
+        end
+
+        def insert(rows)
+          @store.__send__(:import_rows, @rule_id, @epoch, @unit, rows)
+        end
+
+        def count(after: nil)
+          @store.__send__(:count_imported, @rule_id, @epoch, after)
+        end
+      end
+
       # Seeds one exposure of a rule (in its current epoch unless `epoch:`
       # is given), counting it as a claim would. Not counted in `reads`.
       def put_exposure(key, unit:, unit_key:, value:, epoch: nil, exposed_at: Time.now.utc)
@@ -510,6 +546,29 @@ module StandardFlags
       def count_exposure(rule_id, epoch, value, delta)
         epoch_counts = (@exposure_counts[rule_id][epoch.to_s] ||= {})
         epoch_counts[value] = epoch_counts.fetch(value, 0) + delta
+      end
+
+      def import_rows(rule_id, epoch, unit, rows)
+        @reads[:import_exposures] += 1
+        rows.to_h do |unit_key, value, exposed_at|
+          unit_key = unit_key.to_s
+          existing = @exposures[[ rule_id, epoch, unit_key ]]
+          next [ unit_key, [ existing.value, existing.exposed_at, false ] ] if existing
+
+          store_exposure(Exposure.new(rule_id: rule_id, epoch: epoch, unit: unit.to_s, unit_key: unit_key, value: value.to_s,
+                                      exposed_at: exposed_at))
+          [ unit_key, [ value.to_s, exposed_at, true ] ]
+        end
+      end
+
+      def count_imported(rule_id, epoch, after)
+        @exposures.each_value.count { |e| e.rule_id == rule_id && e.epoch == epoch && (after.nil? || e.exposed_at > after) }
+      end
+
+      def restore_ledger(exposures, first_exposed, counts)
+        @exposures = exposures
+        @first_exposed = first_exposed
+        @exposure_counts = Hash.new { |h, id| h[id] = {} }.merge!(counts)
       end
 
       def recount_exposures(rule_id)

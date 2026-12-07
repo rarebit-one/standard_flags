@@ -589,7 +589,8 @@ RSpec.describe StandardFlags::Exposures do
       expect(base.exposures?).to be(false)
       calls = [ -> { base.exposures(:account, [ "1" ], [ 1 ]) }, -> { base.exposure_counts([ :x ]) }, -> { base.reconcile_exposures },
                 -> { base.purge_exposures({}) },
-                -> { base.claim_exposures(rule_id: 1, epoch: 1, unit: :account, entries: [], replace: false) } ]
+                -> { base.claim_exposures(rule_id: 1, epoch: 1, unit: :account, entries: [], replace: false) },
+                -> { base.import_exposures(rule_id: 1, epoch: 1, unit: :account, dry_run: true) } ]
       calls.each { |call| expect(&call).to raise_error(StandardFlags::Runtime::StoreError, /does not keep exposures/) }
     end
   end

@@ -111,7 +111,8 @@ module StandardFlags
     # says.
     attr_reader :exposure_retention
     # `call(counts, key:)` filters exposure counts before any gem surface
-    # (MCP tools, the admin page, flags:exposures:reconcile) shows them, for
+    # (MCP tools, the admin page, flags:exposures:reconcile,
+    # flags:import_exposures) shows them, for
     # small-cell suppression: `counts` is `{ value => Integer }`; return the
     # same keys with an Integer to show, or nil to suppress. A changed or
     # suppressed cell hides the totals and test statistics that could
@@ -121,6 +122,10 @@ module StandardFlags
     # The fewest exposures a sample ratio check tests; below it, or below 5
     # expected per weighted variant, the sample is thin.
     attr_accessor :srm_minimum
+    # Where `flags:import_exposures SOURCE=<name>` reads an existing ledger
+    # from: `{ name => Exposures::Import::Source }`, added with
+    # `exposure_source`.
+    attr_reader :exposure_sources
     # Whether each process records which flags it evaluated, writing
     # standard_flags_rules.last_evaluated_at for `flags:stale`, and at most
     # how often (seconds) it writes.
@@ -181,6 +186,7 @@ module StandardFlags
       @exposure_retention = nil
       @count_filter = nil
       @srm_minimum = 100
+      @exposure_sources = {}
       @track_evaluations = true
       @evaluation_tracking_interval = 3_600
       @track_compat = false
@@ -243,6 +249,24 @@ module StandardFlags
       end
 
       @exposure_retention = retention
+    end
+
+    # Names an existing exposure ledger to import into `key`'s rule (see
+    # Exposures::Import). The block returns the rows, given the delta
+    # cutoff (nil for every row): an ActiveRecord relation, read in batches
+    # through `columns:` (`{ unit_key:, value:, exposed_at: }`, each a column
+    # of the relation, by default those names), or any Enumerable of rows
+    # (Hashes with those keys, `[unit_key, value, exposed_at]` Arrays, or
+    # objects answering them).
+    #
+    #   config.exposure_source(:hero_ledger, key: :home_hero,
+    #                          columns: { unit_key: "visitor_id", value: "variant", exposed_at: "created_at" }) do
+    #     LegacyExposure.where(experiment: "home_hero")
+    #   end
+    def exposure_source(name, key:, columns: {}, &rows)
+      raise ArgumentError, "exposure_source needs a block returning the rows" unless rows
+
+      @exposure_sources[name.to_s] = Exposures::Import::Source.build(name: name, key: key, columns: columns, rows: rows)
     end
 
     def actor_resolver=(resolver)
