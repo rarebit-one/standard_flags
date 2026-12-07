@@ -44,6 +44,9 @@ namespace :flags do
   desc "Stop a rule, serving one value to everyone: KEY= SERVE= REASON="
   task(stop: :environment) { run_change.call(:stop) }
 
+  desc "Delete a flag's stored rule (it serves from code again): KEY= REASON= [EXPECTED_REVISION=] [DRY_RUN=1] [PURGE_MEMBERSHIP_HISTORY=1]"
+  task(clear: :environment) { run_change.call(:clear) }
+
   namespace :members do
     desc "Add members to a flag or cohort (KEY=cohort:<key>): KEY= KEYS=a,b [UNIT=] [VALUE=] [EXPIRES_AT=] REASON="
     task(add: :environment) { run_change.call(:members_add) }

@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AuditTrail#rule_states` returns `AuditTrail::CLEARED` (the Symbol
   `:cleared`) for a flag cleared by then and not created again, and reads
   the audit log's `event_type` alongside its metadata.
+- **For a clear, `after` is nil.** A `config.validate_write` hook sees
+  `Change#after` and `Change#status` as nil for ClearRule
+  (`standard_flags.flag.cleared`), and the event payload's `after` and
+  `revision` are nil too. A hook or a `change.standard_flags` subscriber
+  that reads them unguarded raises on a clear (and a raising hook refuses
+  it).
+- **Revisions start again after a clear.** The next write creates a new
+  rule from revision 0, so an `expected_revision` read before a clear can
+  match the new rule. Read the flag again after a clear.
 
 ### Added
 
@@ -189,13 +198,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `dry_run: true` makes every check under the same lock and changes
     nothing.
   - MCP tool `clear_rule`, which requires `expected_revision` and takes
-    `dry_run` and `purge_membership_history`.
+    `dry_run` and `purge_membership_history`, and the rake task
+    `flags:clear KEY= REASON= [EXPECTED_REVISION=] [DRY_RUN=1]
+    [PURGE_MEMBERSHIP_HISTORY=1]`.
+  - It also clears the leftover rule of a key the registry tombstones or
+    no longer declares (the orphans `flags:stale` reports), which every
+    other operation still refuses (`Base.tombstone_ok` /
+    `Base.undeclared_ok`).
 - **Restore understands a cleared rule.** A clear ends a rule's audit
   history, so rows from before it never outrank a rule created again
   (whose revisions start from 0). Restoring to a time after the clear
   clears a rule created since (through ClearRule); restoring to a time
   before it creates the rule again from that time's state, with its salt,
-  in exposure epoch 1.
+  in exposure epoch 1 (without its weight history, which describes purged
+  exposures). A dry run checks a planned clear with ClearRule's own dry run
+  and notes "would be refused: …"; an entry notes a later clear that
+  deleted removed memberships (members at T can't come back).
+- **Restore puts a rule's description back** (on a store with the
+  experiment columns); it was left as it was before.
 
 ## [0.6.0] - 2026-12-07
 

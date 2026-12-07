@@ -109,7 +109,9 @@ module StandardFlags
                   "Refused while a running or halted plan targets the flag, while it has exposures (stop it instead) or " \
                   "members (remove them first), and while it keeps removed memberships unless purge_membership_history: " \
                   "true deletes them too (a restore to before the clear then can't bring those members back). " \
-                  "The audit row keeps the whole rule."
+                  "Also removes a leftover rule of a tombstoned or undeclared key. The audit row keeps the whole rule. " \
+                  "Revisions start again from 0 after a clear, so a revision read before one can match a rule " \
+                  "created since: read the flag again (get_flag) after a clear."
       operation Operations::ClearRule
       arguments({ dry_run: { type: "boolean", description: "Check and show the rule that would be cleared; change nothing" },
                   purge_membership_history: { type: "boolean",

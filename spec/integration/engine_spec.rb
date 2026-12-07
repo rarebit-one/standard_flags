@@ -15,7 +15,7 @@ RSpec.describe "engine integration" do
 
   describe "rake tasks loaded through the host app" do
     let(:tasks) do
-      %w[flags:list flags:stale flags:refs flags:show flags:set flags:ramp flags:start flags:pause flags:stop
+      %w[flags:list flags:stale flags:refs flags:show flags:set flags:ramp flags:start flags:pause flags:stop flags:clear
          flags:members:add flags:members:remove flags:purge standard_flags:manifest standard_flags:typescript]
     end
 

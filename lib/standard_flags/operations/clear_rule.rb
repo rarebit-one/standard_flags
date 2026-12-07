@@ -12,10 +12,12 @@ module StandardFlags
     # It locks the rule row as every rule write does, and in the same write
     # refuses:
     #
-    # * a flag with no stored rule (:invalid), and unknown or tombstoned
-    #   keys, ENV-pinned flags and stale revisions, as every operation does.
-    #   A flag whose static rule takes precedence can be cleared (its stored
-    #   rule never serves anyway).
+    # * a flag with no stored rule (:invalid), ENV-pinned flags and stale
+    #   revisions, as every operation does. A flag whose static rule takes
+    #   precedence can be cleared (its stored rule never serves anyway), and
+    #   so can a key the registry tombstones or no longer declares: the
+    #   orphan rules `flags:stale` reports, which no other operation may
+    #   touch. Authorisation still asks about the key.
     # * a flag a running or halted rollout plan targets (:plan_active):
     #   cancel the plan (CancelPlan) first.
     # * a rule with exposures in the ledger, in any epoch (:invalid). They
@@ -40,19 +42,29 @@ module StandardFlags
     # unit key). Restore treats it as "no stored rule": to a time after the
     # clear, it clears a rule created since; to a time before, it creates
     # the rule again from that time's audited state, with its salt and hash
-    # version (so units bucket as they did), in exposure epoch 1 and with
-    # no weight history.
+    # version (so units bucket as they did) and its description, in
+    # exposure epoch 1 and with no weight history (it describes exposures
+    # that were purged before the clear).
+    #
+    # After a clear, the next write creates a new rule whose revisions start
+    # again from 0, so a revision read before the clear can match the new
+    # rule and pass `expected_revision`. Read the flag again after a clear
+    # before writing to it.
     #
     # `dry_run: true` takes the same lock and makes every check, then
     # changes nothing: no delete, no revision bump, no audit row, and
     # `config.validate_write` is not asked. Its Result's value has
-    # `dry_run: true` and the rule that would be cleared.
+    # `dry_run: true`, `cleared:` (the rule that would be cleared, as a real
+    # clear returns it), `rule:` (the same rule, as it stands, since nothing
+    # changed), its `revision` and `removed_members`.
     #
     # A StartPlan that commits between the plan check and this write's
     # commit isn't seen, as for Restart; its own ramp waits on the rule
     # row's lock and then creates the rule again, which is harmless.
     class ClearRule < Base
       shadowed_ok true
+      tombstone_ok true
+      undeclared_ok true
       arguments optional: %i[dry_run purge_membership_history]
 
       private
@@ -71,7 +83,9 @@ module StandardFlags
         exposures_guard!
         removed = members_guard!(purge)
         before = @rule.audit_state.merge(weight_history: @rule.weight_history)
-        return { key: @key, dry_run: true, rule: before, revision: @rule.lock_version, removed_members: removed } if dry_run
+        if dry_run
+          return { key: @key, dry_run: true, rule: before, cleared: before, revision: @rule.lock_version, removed_members: removed }
+        end
 
         deleted = tx.delete_rule(@rule, removed_members: purge)
         store_revision = Runtime.bump_revision!(tx)
@@ -104,9 +118,11 @@ module StandardFlags
       end
 
       # Claims lock the rule row first, so none lands between this check and
-      # the delete.
+      # the delete. Asks the store itself (not Runtime.exposures?, which
+      # reads a failure as "no ledger"), so a store that can't say fails the
+      # clear (:store_error).
       def exposures_guard!
-        return unless Runtime.exposures?
+        return unless Runtime.store.exposures?
 
         epochs = Runtime.store.exposures_by_epoch(@rule.id).select { |_, rows| rows.positive? }
         return if epochs.empty?

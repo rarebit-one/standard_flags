@@ -152,6 +152,15 @@ RSpec.describe "ClearRule on Postgres", :db, registry: proc {
     end
   end
 
+  it "reads back the clears that deleted removed memberships, for Restore's note" do
+    op!(ops::AddMembers, :new_checkout, keys: %w[acct-7731])
+    with_members = checkpoint
+    op!(ops::RemoveMembers, :new_checkout, keys: %w[acct-7731])
+    op!(ops::ClearRule, :new_checkout, purge_membership_history: true)
+    purged = StandardFlags::AuditTrail.new.purged_by_clears(with_members)
+    expect(purged.transform_values { |clears| clears.map(&:last) }).to eq(new_checkout: [ 1 ])
+  end
+
   it "ends the rule in AuditTrail: a restore after the clear clears the rule created since, before it creates it again" do
     op!(ops::SetValue, :global_banner, value: true)
     op!(ops::SetConditions, :global_banner, platforms: %w[ios])

@@ -25,6 +25,11 @@ module RestoreHelpers
       StandardFlags::AuditTrail.allocate.tap { |trail| trail.send(:initialize, Log.new(rows)) }.rule_states(at)
     end
 
+    def purged_by_clears(after)
+      rows = @rows.select { |time, name, _| time > after && name == StandardFlags::AuditTrail::CLEARED_EVENT }.reverse
+      StandardFlags::AuditTrail.allocate.tap { |trail| trail.send(:initialize, Log.new(rows)) }.purged_by_clears(after)
+    end
+
     # The query calls AuditTrail#rule_states makes, over rows already
     # filtered and ordered.
     Log = Struct.new(:rows) do

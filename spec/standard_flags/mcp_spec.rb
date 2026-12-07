@@ -299,7 +299,8 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
         .to eq("code" => "invalid_arguments", "message" => "missing argument(s): expected_revision")
       dry = call("clear_rule", { "key" => "global_banner", "reason" => "leftover", "expected_revision" => 1, "dry_run" => true })
       expect(dry).to include("key" => "global_banner", "dry_run" => true, "revision" => 1, "removed_members" => 0,
-                             "rule" => include("status" => "running", "fallthrough_value" => "on", "weight_history" => []))
+                             "cleared" => include("status" => "running", "fallthrough_value" => "on", "weight_history" => []))
+      expect(dry["rule"]).to eq(dry["cleared"])
       expect(store.rule(:global_banner)).not_to be_nil
     end
 

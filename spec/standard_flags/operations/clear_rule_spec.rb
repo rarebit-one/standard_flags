@@ -74,7 +74,7 @@ RSpec.describe StandardFlags::Operations::ClearRule, ".call", :plans, registry: 
       events = events_during { result = clear(:global_banner, dry_run: true) }
       expect(result).to be_success
       expect(result.value).to include(key: :global_banner, dry_run: true, revision: 2, removed_members: 0)
-      expect(result.value[:rule]).to include(status: "running", weight_history: [])
+      expect(result.value.values_at(:cleared, :rule)).to all(include(status: "running", weight_history: []))
       expect([ store.revision, store.rule(:global_banner).lock_version, events ]).to eq([ revision, 2, [] ])
     end
 
@@ -106,9 +106,16 @@ RSpec.describe StandardFlags::Operations::ClearRule, ".call", :plans, registry: 
       expect(store.rule(:global_banner)).to be_nil
     end
 
-    it "an unknown or tombstoned flag" do
-      expect(clear(:nope).code).to eq(:unknown_flag)
-      expect(clear(:old_banner).code).to eq(:tombstoned_flag)
+    it "an undeclared or tombstoned key with no stored rule (only the missing rule is refused)" do
+      expect(clear(:nope)).to have_attributes(code: :invalid, errors: [ ":nope has no stored rule; it already serves from code" ])
+      expect(clear(:old_banner).code).to eq(:invalid)
+    end
+
+    it "fails when the store can't say whether it keeps exposures" do
+      op!(ops::SetValue, :global_banner, value: true)
+      allow(store).to receive(:exposures?).and_raise(StandardFlags::Runtime::StoreError, "exposure table check failed")
+      expect(clear(:global_banner).code).to eq(:store_error)
+      expect(store.rule(:global_banner)).not_to be_nil
     end
 
     it "an ENV-pinned flag" do
@@ -131,6 +138,30 @@ RSpec.describe StandardFlags::Operations::ClearRule, ".call", :plans, registry: 
       expect(clear(:new_checkout).errors.first).to include("is halted")
       op!(plan_ops::CancelPlan, run_id)
       expect(clear(:new_checkout)).to be_success
+    end
+
+    it "a plan the registry it is given declares, even when the global one declares none" do
+      planned = StandardFlags.registry
+      op!(plan_ops::StartPlan, :quick, target: :new_checkout)
+      StandardFlags.define(&OperationHelpers::REGISTRY)
+      expect(StandardFlags.registry.plans).to be_empty
+      expect(op(described_class, :new_checkout, registry: planned).code).to eq(:plan_active)
+    end
+
+    it "never reached by Restore, which skips a plan's target before planning a clear" do
+      trail = RestoreHelpers::RecordingTrail.new
+      op!(ops::Ramp, :new_checkout, bps: 100)
+      op!(described_class, :new_checkout)
+      travel(60)
+      at = Time.now
+      travel(60)
+      op!(plan_ops::StartPlan, :quick, target: :new_checkout)
+      result = StandardFlags::Operations::Restore.call(at: at, keys: %w[new_checkout], apply: true, reason: "spec", trail: trail)
+      expect(result.value[:entries]).to match([ include(target: "new_checkout", status: "skipped", changes: [],
+                                                        notes: [ include("plan :quick", "skipped (cancel the plan first)") ]) ])
+      expect(store.rule(:new_checkout)).not_to be_nil
+    ensure
+      trail&.stop
     end
 
     it "fails closed when the plan runs can't be read" do
@@ -214,6 +245,37 @@ RSpec.describe StandardFlags::Operations::ClearRule, ".call", :plans, registry: 
     expect(clear(:coded_banner)).to be_success
     expect(store.rule(:coded_banner)).to be_nil
     expect(served.call).to eq([ true, "TARGETING_MATCH" ])
+  end
+
+  # `flags:stale` reports these orphans; no other operation may touch them.
+  describe "a leftover rule of a key the registry tombstones or no longer declares" do
+    before do
+      store.put_rule(:old_banner, status: :running, fallthrough_value: "on")
+      store.put_rule(:retired_banner, status: :stopped, stop_value: "off")
+    end
+
+    it "is cleared, audited, with the key still authorised" do
+      calls = []
+      StandardFlags.config.authorize = ->(actor, scope, key) { calls << [ actor.to_s, scope, key ] }
+      events = events_during do
+        expect(clear(:old_banner)).to be_success
+        expect(clear(:retired_banner)).to be_success
+      end
+      expect([ store.rule(:old_banner), store.rule(:retired_banner) ]).to eq([ nil, nil ])
+      expect(calls).to eq([ [ "system:spec", "flags:write", :old_banner ], [ "system:spec", "flags:write", :retired_banner ] ])
+      expect(events.map(&:first).uniq).to eq([ "standard_flags.flag.cleared", "change.standard_flags" ])
+    end
+
+    it "is still refused to every other operation" do
+      expect(op(ops::Pause, :old_banner).code).to eq(:tombstoned_flag)
+      expect(op(ops::Stop, :retired_banner, serve: false).code).to eq(:unknown_flag)
+    end
+
+    it "keeps the other guards: a stale revision, and members" do
+      expect(clear(:old_banner, expected_revision: 9).code).to eq(:stale_revision)
+      store.add_member(rule: :retired_banner, unit: :account, unit_key: "acct-7731", value: "on")
+      expect(clear(:retired_banner).errors.first).to include("member(s)")
+    end
   end
 
   it "is refused by a store whose transactions can't delete rules" do

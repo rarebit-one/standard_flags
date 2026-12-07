@@ -137,6 +137,19 @@ RSpec.describe "member reads", registry: OperationHelpers::REGISTRY do
       expect(states).to eq(a: { "lock_version" => 1, "status" => "running" }, b: described_class::CLEARED)
     end
 
+    it "lists the clears after a time that deleted removed memberships, oldest first" do
+      t = Time.utc(2026, 11, 20)
+      rows = [ # newest first
+        [ "standard_flags.flag.cleared", t + 3, { "key" => "a", "removed_members" => 4 } ],
+        [ "standard_flags.flag.cleared", t + 2, { "key" => "b", "removed_members" => 0 } ],
+        [ "standard_flags.flag.cleared", t + 1, JSON.generate("key" => "a", "removed_members" => 2) ],
+        [ "standard_flags.flag.cleared", t, { "key" => "a", "removed_members" => 9 } ]
+      ]
+      fake = log.new(rows)
+      expect(described_class.new(fake).purged_by_clears(t)).to eq(a: [ [ t + 1, 2 ], [ t + 3, 4 ] ])
+      expect(fake.queries).to include({ event_type: "standard_flags.flag.cleared" }, { occurred_at: t.. })
+    end
+
     it "lists a flag's recent entries without anything but labels, reasons and revisions" do
       rows = [ [ "standard_flags.flag.ramped", Time.utc(2026, 11, 20, 9), { "actor_label" => "User:1", "reason" => "canary", "revision" => 4, "after" => {} } ] ]
       expect(described_class.new(log.new(rows)).entries(:new_checkout)).to eq(

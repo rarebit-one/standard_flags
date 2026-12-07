@@ -38,6 +38,30 @@ RSpec.describe StandardFlags::Tooling, registry: OperationHelpers::REGISTRY do
       expect(store.rule(:new_checkout)).to have_attributes(status: "stopped", stop_value: "off")
     end
 
+    it "clears a rule: a dry run first, then the clear, with EXPECTED_REVISION" do
+      store.put_rule(:new_checkout, status: :running, fallthrough_value: "on")
+      revision = store.rule(:new_checkout).lock_version
+      expect(command(:clear, KEY: "new_checkout", REASON: "leftover", DRY_RUN: "1").message)
+        .to eq("flags:clear new_checkout: dry run ok, would clear revision #{revision} (status running); unset DRY_RUN to clear")
+      expect(command(:clear, KEY: "new_checkout", REASON: "x", EXPECTED_REVISION: "#{revision + 1}").message)
+        .to start_with("flags:clear new_checkout: refused (stale_revision)")
+      expect(command(:clear, KEY: "new_checkout", REASON: "x", EXPECTED_REVISION: "soon").message).to start_with("flags:clear: invalid value")
+      expect(command(:clear, KEY: "new_checkout", REASON: "leftover", EXPECTED_REVISION: revision.to_s).message)
+        .to eq("flags:clear new_checkout: ok, cleared revision #{revision} (status running, 0 removed membership(s) deleted); " \
+               "the flag serves from code")
+      expect(store.rule(:new_checkout)).to be_nil
+    end
+
+    it "clears removed membership history only with PURGE_MEMBERSHIP_HISTORY=1" do
+      store.put_rule(:new_checkout, status: :running)
+      command(:members_add, KEY: "new_checkout", KEYS: "acct-7731", REASON: "x")
+      command(:members_remove, KEY: "new_checkout", KEYS: "acct-7731", REASON: "x")
+      expect(command(:clear, KEY: "new_checkout", REASON: "x").message).to include("refused (invalid)", "purge_membership_history: true")
+      expect(command(:clear, KEY: "new_checkout", REASON: "x", DRY_RUN: "1", PURGE_MEMBERSHIP_HISTORY: "1").message)
+        .to include("deleting 1 removed membership(s)")
+      expect(command(:clear, KEY: "new_checkout", REASON: "x", PURGE_MEMBERSHIP_HISTORY: "1").message).to include("1 removed membership(s) deleted")
+    end
+
     it "adds and removes members on flags and cohorts" do
       store.put_cohort(:staff, unit: :account)
       expect(command(:members_add, KEY: "new_checkout", KEYS: "a, b", VALUE: "off", REASON: "x").message)

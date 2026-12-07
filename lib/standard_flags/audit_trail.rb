@@ -52,6 +52,22 @@ module StandardFlags
       end.then { |states| cleared.keys.to_h { |key| [ key, CLEARED ] }.merge(states) }
     end
 
+    # `{ key Symbol => [[occurred_at, count], ...] }`, oldest first: the
+    # clears after `after` that deleted removed memberships
+    # (`purge_membership_history: true`). Restore notes them, since the
+    # members a rule had at `after` can't be read back once that history is
+    # gone.
+    def purged_by_clears(after)
+      rows = @log.where(event_type: CLEARED_EVENT).where(occurred_at: after..).reverse_chronological.pluck(:occurred_at, :metadata)
+      rows.reverse.each_with_object({}) do |(occurred_at, metadata), found|
+        metadata = parse(metadata)
+        count = metadata["removed_members"].to_i
+        next unless occurred_at > after && count.positive? && metadata["key"]
+
+        (found[metadata["key"].to_sym] ||= []) << [ occurred_at, count ]
+      end
+    end
+
     # The newest `limit` rows about one flag, as the admin page shows them:
     # event, time, actor label, reason and revision. Never a unit key (the
     # rows hold none). Matches on the metadata's key, a Postgres JSON read.
