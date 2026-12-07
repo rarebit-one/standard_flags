@@ -42,9 +42,9 @@ module StandardFlags
     # A rule that needs the unit when the context has no key for it returns
     # the fallthrough (or the code default) with TARGETING_KEY_MISSING,
     # unless its split is certain without one: variant weights that give
-    # one value all 10,000 (and no percentage short of 10,000) serve that
-    # value to every unit, so a context without a key gets it too (SPLIT,
-    # "variants"), recording no exposure. A
+    # one value all 10,000 (and no percentage short of 10,000, and no
+    # segments) serve that value to every unit, so a context without a key
+    # gets it too (SPLIT, "variants"), recording no exposure. A
     # stored value or shape the flag can't take fails only this flag (its
     # fail value, PARSE_ERROR), reported once. A kill switch served false
     # reads as KILL_SWITCH.
@@ -227,10 +227,10 @@ module StandardFlags
           return exposed if exposed
 
           if bps && bucket("rollout", key) >= bps
-            # Outside the percentage: a sticky flag records nothing (the unit
-            # isn't in the split); one that only logs records what it is
-            # served instead, once the evaluator knows.
-            note_exposure(key, nil) unless definition.sticky?
+            # Outside the percentage: an experiment (sticky or not) records
+            # nothing, since the unit isn't in it; a `log_exposure:` flag
+            # records what it is served instead, once the evaluator knows.
+            note_exposure(key, nil) unless definition.experiment?
             return
           end
 
@@ -289,9 +289,12 @@ module StandardFlags
 
         # The value a split serves every unit, whatever its key: weights
         # that give one value all 10,000, with no percentage (or 10,000).
+        # Not for a rule with segments: a segment would decide before the
+        # split, and a keyless context can't be asked the same way.
         def certain_split
           bps = rule.percentage_bps
-          return unless rule.weights.any? && (bps.nil? || (bps == Bucket::BUCKETS && rule.hash_version != 1)) && client_conditions_met?
+          return unless rule.weights.any? && (bps.nil? || (bps == Bucket::BUCKETS && rule.hash_version != 1))
+          return unless rule.segments.empty? && client_conditions_met?
 
           value, = checked_weights.find { |_, weight| weight == Bucket::BUCKETS }
           build(value, Reason::SPLIT, "variants") unless value.nil?

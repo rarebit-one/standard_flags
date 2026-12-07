@@ -271,7 +271,7 @@ module StandardFlags
         @mutex.synchronize do
           cutoffs.each_with_object({}) do |(key, before), deleted|
             rule = @rules[key.to_sym]
-            next unless rule && !rule.running?
+            next unless rule&.stopped?
 
             gone = @exposures.select { |_, e| e.rule_id == rule.id && e.exposed_at < before }.keys
             gone.each { |id| @exposures.delete(id) }

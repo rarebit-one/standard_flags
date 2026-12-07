@@ -21,6 +21,8 @@ module StandardFlags
       EPOCH_COLUMN = :exposure_epoch
       EXPOSURE_COLUMNS = %i[rule_id epoch unit unit_key value exposed_at].freeze
       EXPOSURES_TABLE = "standard_flags_exposures".freeze
+      # Seconds before a store that found no ledger looks again.
+      RECHECK = 60
       # The counts of one rule's epoch, with $deltas (value, n) added:
       # "{epoch}" => { value => count }.
       BUMP_COUNTS = "exposure_counts || jsonb_build_object(%<epoch>s, " \
@@ -118,15 +120,24 @@ module StandardFlags
       end
 
       # Whether the exposures migration has run: its table and the rule's
-      # epoch column both exist. Checked once per store; until then (an app
-      # that upgraded the gem without migrating), experiments serve as they
-      # did before the ledger, and the health check warns.
+      # epoch column both exist. Until then (an app that upgraded the gem
+      # without migrating), experiments serve as they did before the ledger,
+      # and the health check warns. A yes is kept for the life of the store;
+      # a no is asked again after RECHECK seconds, so a process that booted
+      # before the migration picks the ledger up without a restart (and
+      # drops the rule model's cached columns, so rules load their epoch).
       def exposures?
-        return @exposures if defined?(@exposures)
+        return true if @exposures
+        return false if @exposures_checked_at && monotonic - @exposures_checked_at < RECHECK
 
-        @exposures = Models::Record.with_connection do |connection|
+        # The time is set only once the answer is known, so a thread asking
+        # while another checks asks too, rather than reading a stale no.
+        found = Models::Record.with_connection do |connection|
           connection.data_source_exists?(EXPOSURES_TABLE) && connection.column_exists?(:standard_flags_rules, EPOCH_COLUMN)
         end
+        Models::Rule.reset_column_information if found && @exposures_checked_at
+        @exposures_checked_at = monotonic
+        @exposures = found
       rescue StandardError
         false
       end
@@ -139,20 +150,33 @@ module StandardFlags
         end
       end
 
-      # One statement: insert the claims (ON CONFLICT DO NOTHING, or DO
-      # UPDATE when `replace` and the value differs), then add what it wrote
-      # (less any value a replaced row had) to the rule's exposure_counts.
-      # Data-modifying CTEs all see one snapshot and always run to the end.
-      # In a savepoint, so a failure inside a host transaction rolls back
-      # only the claim. Unit keys are bound (and named unit_key, so log
-      # filtering covers them), never inlined.
+      # Two statements in a savepoint (so a failure inside a host
+      # transaction rolls back only the claim):
+      #
+      # 1. Lock the rule row. Every claimer on a rule then queues on the
+      #    row it would lock anyway for the counts, before touching any
+      #    exposure row, so claims can't deadlock on each other's index
+      #    locks (two batches in different orders, or two host
+      #    transactions each claiming the other's unit next). It also means
+      #    the next statement's snapshot starts after any claim it waited
+      #    for has committed, so a replaced row's prior value is current
+      #    and the counts stay exact.
+      # 2. Insert the claims (ON CONFLICT DO NOTHING, or DO UPDATE when
+      #    `replace` and the value differs), then add what it wrote (less
+      #    any value a replaced row had) to the rule's exposure_counts.
+      #    Data-modifying CTEs all see one snapshot and always run to the
+      #    end.
+      #
+      # Entries are claimed in unit key order. Unit keys are bound (and
+      # named unit_key, so log filtering covers them), never inlined.
       def claim_exposures(rule_id:, epoch:, unit:, entries:, replace:)
         return {} if entries.empty?
 
         guard("exposure write") do
           Models::Record.transaction(requires_new: true) do
             Models::Record.with_connection do |connection|
-              sql, binds = claim_sql(rule_id, epoch, unit, entries, replace)
+              lock_rule_for_claim(connection, rule_id)
+              sql, binds = claim_sql(rule_id, epoch, unit, entries.sort_by { |unit_key, _| unit_key.to_s }, replace)
               connection.exec_query(sql, "StandardFlags exposure claim", binds, prepare: false).rows.to_h
             end
           end
@@ -186,12 +210,12 @@ module StandardFlags
       end
 
       # Each rule in its own transaction: a share lock on the rule row (so a
-      # Start waits for the purge), and only while it isn't running.
+      # Start waits for the purge), and only while it is stopped.
       def purge_exposures(cutoffs)
         guard("exposure purge") do
           cutoffs.each_with_object({}) do |(key, before), deleted|
             Models::Record.transaction(requires_new: true) do
-              id = Models::Rule.where(key: key.to_s).where.not(status: "running").lock("FOR SHARE").pick(:id)
+              id = Models::Rule.where(key: key.to_s, status: "stopped").lock("FOR SHARE").pick(:id)
               next unless id
 
               deleted[key.to_sym] = Models::Exposure.where(rule_id: id, exposed_at: ...before).delete_all
@@ -207,7 +231,7 @@ module StandardFlags
       def warnings
         list = []
         unless prepared_statements?
-          list << "prepared statements are off, so unit keys are inlined into membership lookup SQL " \
+          list << "prepared statements are off, so unit keys are inlined into membership and exposure lookup SQL " \
                   "(logs, APM spans); see the README's runtime rules privacy notes"
         end
         if state_row_missing?
@@ -555,8 +579,19 @@ module StandardFlags
         raise StoreError.new("#{what} failed: #{e.class}", cause_class: e.class.name), cause: nil
       end
 
+      def monotonic
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      end
+
       def rule_columns
         Models::Rule.column_names.include?(EPOCH_COLUMN.to_s) ? RULE_COLUMNS + [ EPOCH_COLUMN ] : RULE_COLUMNS
+      end
+
+      def lock_rule_for_claim(connection, rule_id)
+        id_type = Models::Exposure.columns_hash.fetch("rule_id").sql_type
+        bind = ::ActiveRecord::Relation::QueryAttribute.new("rule_id", rule_id, Models::Exposure.type_for_attribute(:rule_id))
+        connection.exec_query("SELECT 1 FROM standard_flags_rules WHERE id = $1::#{id_type} FOR UPDATE",
+                              "StandardFlags exposure lock", [ bind ], prepare: false)
       end
 
       # [sql, binds] for claim_exposures. $1 rule_id, $2 epoch, $3 unit,

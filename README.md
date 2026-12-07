@@ -231,7 +231,7 @@ also carry an environment override and client attributes
 - `error_code`: the OpenFeature set (`FLAG_NOT_FOUND`, `PARSE_ERROR`, `TYPE_MISMATCH`, `TARGETING_KEY_MISSING`, `INVALID_CONTEXT`, `PROVIDER_NOT_READY`, `PROVIDER_FATAL`, `GENERAL`), only when the reason is `ERROR`.
 - `rule_id`: the part of a runtime rule that decided (`allow`, `deny`, `cohort:<key>`, `segment:<name>`, `percentage`, `variants`, `fallthrough`, `stopped`), or nil when no runtime rule did.
 - `source_env_var`: the name of the variable that decided the value. Never its contents.
-- `exposure`: what asking recorded in the [exposure ledger](#experiments-and-exposures): `:fresh` (this call claimed the unit's exposure: stamp your funnel now; `fresh?` says the same), `:existing` (an earlier exposure stands), or nil (nothing to record, or a `peek`).
+- `exposure`: what asking recorded in the [exposure ledger](#experiments-and-exposures): `:fresh` (this call claimed the unit's exposure: stamp your funnel now; `fresh?` says the same), `:existing` (an earlier exposure stands, including one claimed earlier in the same unit of work), or nil (nothing to record, or a `peek`).
 
 ### Errors and strictness
 
@@ -397,8 +397,8 @@ or weights) and the context has no key for the flag's unit, the result is
 the fallthrough or the code default with reason `ERROR` and error code
 `TARGETING_KEY_MISSING`, unless its split is certain without a key: weights
 that give one value all 10,000 (with no percentage, or 10,000 under hash
-version 2) serve that value to everyone, so a context without the key gets
-it too (`SPLIT`, rule `variants`, no exposure). The missing case emits `targeting_key_missing.standard_flags`
+version 2, and no segments) serve that value to everyone, so a context
+without the key gets it too (`SPLIT`, rule `variants`, no exposure). The missing case emits `targeting_key_missing.standard_flags`
 but reports nothing, because reads with no unit are often legitimate. A
 stored value the flag can't take (an unknown mode value, weights that don't
 sum, a bad version or build range) fails only that flag: its `fail:` value with
@@ -477,9 +477,10 @@ has precedence `:over`, because the test rule would never serve; use
   members and no attached cohort with members.
 * **Exposures** cost one indexed query per unit key per unit of work, shared
   by every experiment and `log_exposure:` flag of that unit, and only when
-  one has a running rule. Asking for a unit's first exposure adds one
-  statement (the claim). `StandardFlags.variants` reads a whole list in at
-  most three queries. See [Experiments and exposures](#experiments-and-exposures).
+  one has a running rule. Asking for a unit's first exposure adds two
+  statements (a lock on the rule row, then the claim). `StandardFlags.variants`
+  reads a whole list in at most four queries. See
+  [Experiments and exposures](#experiments-and-exposures).
 * **Lists** load in one query with `StandardFlags.preload`, so a loop
   doesn't run a query per record:
 
@@ -600,7 +601,8 @@ The gem keeps them out of the places it controls:
 
 That filter can't help when the connection has **prepared statements off**
 (`prepared_statements: false`, common behind a transaction-mode connection
-pooler): values are then inlined into the SQL text, which reaches SQL logs,
+pooler): values are then inlined into the SQL text of membership and
+exposure lookups, which reaches SQL logs,
 `sql.active_record` payloads and APM span descriptions as written. The
 health check warns in that case. Either keep prepared statements on for the
 connection, or make sure those sinks scrub SQL text.
@@ -637,9 +639,15 @@ stamp_funnel(visitor, home_hero: evaluation.variant) if evaluation.fresh?
 unit keeps the variant it was first served. Later weight changes and a
 lower percentage never move it; they apply to units not yet exposed.
 Exposures belong to the rule's current `exposure_epoch` (1 to start);
-exposures from other epochs are ignored. `sticky: false` re-hashes on every
-read and replaces the unit's row when its variant changes, as a
-`log_exposure:` flag does.
+exposures from other epochs are ignored. So ramping a running experiment
+down (by hand, or by a rollout plan) doesn't un-expose anyone: exposed
+units keep being served their variant, and only `Pause` (or `Stop`) stops
+serving them. `sticky: false` re-hashes on every read and replaces the
+unit's row when its variant changes, as a `log_exposure:` flag does.
+
+Removing a variant from the code while its experiment runs fails the flag
+(`PARSE_ERROR`, its `fail:` value) for every unit recorded with that
+variant: stop the experiment before dropping an arm.
 
 **Only asking records.** `variant`, `evaluate`, `on?`, `mode`, `enabled?`,
 the controller and job guards, the [OpenFeature provider](#openfeature) and
@@ -648,18 +656,22 @@ never write: `peek`, `payload` (both formats, so the Inertia prop and the
 OFREP endpoint), `snapshot`, and the operator tools. Nothing is recorded
 for an ENV pin, a test override, a stopped, paused or draft rule, a
 [static rule](#rules-in-code), a member, cohort or segment match, or a
-context without the unit's key. Experiments record only units inside their
-percentage; a `log_exposure:` flag also records the units outside it, with
-the fallthrough or code default they were served.
+context without the unit's key. Experiments (sticky or not) record only
+units inside their percentage; a `log_exposure:` flag also records the
+units outside it, with the fallthrough or code default they were served.
 
-**The claim.** The first ask for a unit runs one statement: it inserts the
-unit's row unless one exists, and adds it to the rule's `exposure_counts`.
-The first writer wins. A process that loses the race reads the winner's
-row back and serves that variant with `exposure: :existing`. Claims are
-memoised per unit of work, so asking again in the same request writes
-nothing. Inside a host transaction the claim runs in a savepoint and
-commits or rolls back with the transaction. It also holds the rule row's
-lock until then, so don't ask for variants inside long transactions.
+**The claim.** The first ask for a unit locks the rule row, then runs one
+statement that inserts the unit's row unless one exists and adds it to the
+rule's `exposure_counts`. The first writer wins. A process that loses the
+race reads the winner's row back and serves that variant with `exposure:
+:existing`. Every claimer on a rule queues on that row lock, so claims
+never deadlock one another and the counts stay exact. Claims are memoised
+per unit of work, so asking again in the same request writes nothing and
+reports `:existing`. Inside a host transaction the claim runs in a
+savepoint and commits or rolls back with the transaction. It holds the rule
+row's lock until then, so don't ask for variants inside long transactions.
+A claim the host rolls back is made again on the next ask, and is `fresh?`
+again then, so its `exposure.standard_flags` event fires twice.
 
 **Failures.** If the claim can't be written, or the unit's exposure can't
 be read, the flag serves its `fail:` value (an experiment's first variant)
@@ -667,12 +679,16 @@ with `ERROR` / `GENERAL` for the rest of the unit of work. This is reported
 once per process and error class, by class only.
 
 **Lists.** `StandardFlags.variants(:home_hero, for: visitors)` answers many
-units of one flag in at most three queries: memberships (only when the
-rule has members or cohorts), exposures, and one claim for every unit not
-yet exposed. A lost race adds one read. Each item is the unit's actor,
-read as `for: { unit => item }`. Records and keys both work, as for
-`preload`. `StandardFlags.evaluations` returns the Evaluations, each with
-its `exposure`.
+units of one flag in at most four queries: memberships (only when the
+rule has members or cohorts), exposures, then a lock on the rule row and
+one claim for every unit not yet exposed. A lost race adds one read. An
+item that is a `StandardFlags::Context` or a Hash of actors is used as
+given, as `for:` takes it; anything else is the unit's actor (a record or
+a key), read as `for: { unit => item }`. So pass contexts when the unit's
+`from:` reads through another object (`ctx.order.account`); its keys are
+preloaded through `from:` either way. `StandardFlags.evaluations` returns
+the Evaluations, each with its `exposure`. Each read is sampled into
+`evaluate.standard_flags` as a single read is.
 
 **Counts.** `exposure_counts` on the rule row is derived:
 `{ "epoch" => { value => units } }`. `bin/rails flags:exposures:reconcile
@@ -682,13 +698,16 @@ drifted.
 **Retention.** Exposures are kept until `config.exposure_retention` says
 otherwise: seconds, or `->(key) { seconds or nil }` per flag.
 `bin/rails flags:exposures:purge` (and `StandardFlags::PurgeJob`) deletes
-older exposures. A running rule's exposures are never purged, whatever the
-policy says, because purging them would re-roll its units. A paused rule's
-can be, so its units are hashed afresh when it starts again.
+older exposures of **stopped** rules only. A running or paused rule's
+exposures are never purged, whatever the policy says: purging them would
+re-roll its units, now or when it resumes (a rollout plan's halt pauses).
 
 **Upgrading.** Until the exposures migration has run, the store reports
 no ledger. Experiments then serve as they did before (hashed on every read,
 nothing recorded), and the health check warns if any flag logs exposures.
+A process that found no ledger looks again a minute later, so pods that
+booted before `db:migrate` pick it up without a restart; until they do,
+they hash where migrated pods read the ledger.
 
 ## Changing flags
 
@@ -1904,6 +1923,12 @@ random (a UUID, say), never guessable ones. When a public-audience flag's
 runtime rule has members or cohorts, the gem logs a warning when rules load
 (`public_targeting.standard_flags`) and lists it in the diagnostics.
 
+A public-audience experiment reads the exposure ledger for the request's
+`targetingKey` (one indexed query per request while its rule runs), so an
+anonymous caller costs a query, and after a weight change could tell from
+the answer whether an install key had been exposed. Keep install keys
+random, as above.
+
 ### Trust model
 
 The server decides. Clients receive only evaluated values for their
@@ -2382,7 +2407,7 @@ checks therefore agree on what breaks a shipped build.
 | `bin/rails flags:set` / `ramp` / `start` / `pause` / `stop` / `members:add` / `members:remove` / `purge` | Break-glass changes through the audited operations ([Rake tasks for break-glass changes](#rake-tasks-for-break-glass-changes)). |
 | `bin/rails flags:restore AT=` | Rules and memberships as they were at `AT`, from the audit log; a dry run unless `APPLY=1` ([Restore](#restore)). |
 | `bin/rails flags:exposures:reconcile [KEYS=a,b]` | Rebuilds each rule's `exposure_counts` from the exposure ledger and prints the rules that had drifted ([Experiments and exposures](#experiments-and-exposures)). |
-| `bin/rails flags:exposures:purge` | Deletes exposures past `config.exposure_retention`, never a running rule's. |
+| `bin/rails flags:exposures:purge` | Deletes stopped rules' exposures past `config.exposure_retention`; never a running or paused rule's. |
 | `bin/rails flags:refs` | Scans `config.refs_paths` (default `app lib config`) for `on?(:k`, `off?(:k`, `mode(:k`, `variant(:k`, `evaluate(:k`, `requires_flag :k` and string keys. Exits non-zero for undeclared or tombstoned keys; warns for declared flags nothing reads. Run it in CI. |
 | `bin/rails standard_flags:manifest` | Writes `config/flags.manifest.json` (version 2): audiences, and per flag its wire names per audience, kind, type, values, defaults, `min_client` and lifecycle; tombstones with their deprecated wires. Deterministic. Commit it ([The manifest](#the-manifest-version-2)). |
 | `bin/rails standard_flags:manifest:check BASE= [BASE_OPTIONAL=1]` | Exits 1 when the committed manifest is stale or missing. Exits 2 when a wire the baseline told a client is gone without a tombstone, a wire changed type, a public audience went private, `BASE` is unavailable, or a manifest can't be read ([Checking it in server CI](#checking-it-in-server-ci)). |

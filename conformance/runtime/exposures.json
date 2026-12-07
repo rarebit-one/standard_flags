@@ -504,6 +504,43 @@
       "expected_exposures": []
     },
     {
+      "name": "a missing unit key with a one-variant split still misses when the rule has segments",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "segments": [
+          "staff"
+        ]
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 0,
+            "savings": 10000,
+            "privacy": 0
+          },
+          "conditions": {
+            "segments": [
+              {
+                "name": "staff",
+                "value": "control"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "ERROR",
+        "error_code": "TARGETING_KEY_MISSING",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
       "name": "a missing unit key with a mixed split serves the code default, TARGETING_KEY_MISSING",
       "flag": "home_hero",
       "environment": "production",
@@ -656,6 +693,35 @@
         "variant": "on",
         "reason": "SPLIT",
         "rule_id": "percentage",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a unit outside a sticky: false experiment's percentage is not exposed",
+      "flag": "checkout_copy",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "checkout_copy",
+          "status": "running",
+          "percentage_bps": 0,
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "DEFAULT",
         "exposure": null
       },
       "expected_exposures": []

@@ -242,16 +242,17 @@ module StandardFlags
       end
 
       # Deletes exposures older than `config.exposure_retention` allows, for
-      # rules that aren't running: a running rule's exposures are never
+      # stopped rules only: a running or paused rule's exposures are never
       # purged, whatever the policy says, since purging them would re-roll
-      # its units. Returns `{ key => deleted }`; empty when no retention is
-      # configured. Run by `flags:exposures:purge` and PurgeJob.
+      # its units when it serves (or resumes). Draft rules have none.
+      # Returns `{ key => deleted }`; empty when no retention is configured.
+      # Run by `flags:exposures:purge` and PurgeJob.
       def purge_exposures!(now: Time.now.utc)
         retention = StandardFlags.config.exposure_retention
         return {} if retention.nil? || !exposures?
 
         cutoffs = store.load.rules.each_with_object({}) do |rule, found|
-          next if rule.running?
+          next unless rule.stopped?
 
           seconds = retention.respond_to?(:call) ? retention.call(rule.key) : retention
           found[rule.key] = now - seconds if seconds
@@ -441,8 +442,23 @@ module StandardFlags
       end
 
       def preload_keys(declared, unit, records_or_keys, registry)
-        keys = Array(records_or_keys).filter_map { |item| declared.key_for(item) }.uniq
-        keys.reject! { |key| Memo.key?([ MEMBERSHIPS_MEMO, unit, key ]) }
+        keys = Array(records_or_keys).filter_map { |item| declared.key_for(item) }
+        preload_unit_keys(unit, keys, registry: registry)
+      rescue StandardError => e
+        read_failed(:preload, e)
+        0
+      end
+
+      public
+
+      # `preload` for unit keys already resolved (through `key_from` on a
+      # context, say), so a unit's `key:` isn't applied to them again.
+      # Never raises; returns the number of keys read.
+      # @api private
+      def preload_unit_keys(unit, unit_keys, registry: StandardFlags.registry)
+        return 0 unless enabled? && Memo.active?
+
+        keys = unit_keys.uniq.reject { |key| Memo.key?([ MEMBERSHIPS_MEMO, unit, key ]) }
         return 0 if keys.empty? || !snapshot.member_rules?(registry, unit)
 
         found = store.memberships(unit, keys).group_by(&:unit_key)
@@ -452,8 +468,6 @@ module StandardFlags
         read_failed(:preload, e)
         0
       end
-
-      public
 
       # Reports a failed read (or exposure write) once per kind and error
       # class. A store's own StoreError is already free of unit keys;

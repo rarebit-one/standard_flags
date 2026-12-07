@@ -60,10 +60,10 @@ RSpec.describe StandardFlags::Exposures do
   describe "asking for an experiment's variant", registry: registry do
     before { with_rule(:home_hero, variants: weights) }
 
-    it "claims a fresh exposure once per unit of work" do
+    it "claims a fresh exposure once per unit of work; a second ask finds it" do
       id = account_hashed_to("savings")
       first = unit_of_work { [ StandardFlags.evaluate(:home_hero, for: for_account(id)), StandardFlags.evaluate(:home_hero, for: for_account(id)) ] }
-      expect(first.map(&:exposure)).to eq(%i[fresh fresh])
+      expect(first.map(&:exposure)).to eq(%i[fresh existing])
       expect(first.first).to have_attributes(value: "savings", reason: "SPLIT", rule_id: "variants")
       expect(first.first).to be_fresh
       expect(store.reads[:claim_exposures]).to eq(1)
@@ -197,6 +197,13 @@ RSpec.describe StandardFlags::Exposures do
       expect(StandardFlags.evaluate(:home_hero).error_code).to eq("TARGETING_KEY_MISSING")
     end
 
+    it "still misses on a rule with segments, which would decide first for a unit with a key" do
+      StandardFlags.config.segment_resolver = ->(name, _context) { name == "staff" }
+      with_rule(:home_hero, variants: { "control" => 0, "savings" => 10_000, "privacy" => 0 }, segments: { staff: "control" })
+      expect(StandardFlags.evaluate(:home_hero).error_code).to eq("TARGETING_KEY_MISSING")
+      expect(StandardFlags.evaluate(:home_hero, for: for_account(1))).to have_attributes(value: "control", rule_id: "segment:staff")
+    end
+
     it "still misses on a hash version 1 rule with a percentage and weights" do
       with_rule(:home_hero, variants: { "control" => 0, "savings" => 10_000, "privacy" => 0 }, percentage: 10_000, hash_version: 1)
       expect(StandardFlags.evaluate(:home_hero).error_code).to eq("TARGETING_KEY_MISSING")
@@ -230,6 +237,12 @@ RSpec.describe StandardFlags::Exposures do
       with_rule(:logged_gates, percentage: 1_000, rollout: :on, fallthrough: :sensor)
       expect(StandardFlags.mode(:logged_gates, for: for_account(outside))).to be_sensor
       expect(rows(:logged_gates)).to eq([ [ outside.to_s, "sensor", 1 ] ])
+    end
+
+    it "records nothing for a unit outside a non-sticky experiment's percentage" do
+      with_rule(:checkout_copy, variants: { "control" => 5_000, "short" => 5_000, "long" => 0 }, percentage: 0)
+      expect(StandardFlags.evaluate(:checkout_copy, for: for_account(1))).to have_attributes(value: "control", reason: "DEFAULT", exposure: nil)
+      expect(store.exposure_rows).to be_empty
     end
 
     it "re-hashes a non-sticky experiment and replaces the unit's row" do
@@ -329,7 +342,7 @@ RSpec.describe StandardFlags::Exposures do
       unit_of_work do
         first = StandardFlags.evaluate(:home_hero, for: for_account(1))
         found = StandardFlags.evaluations(:home_hero, for: %w[1 2])
-        expect(found["1"]).to eq(first)
+        expect(found["1"]).to eq(first.with(exposure: :existing))
         expect(found["2"].exposure).to eq(:fresh)
       end
       expect(store.reads[:claim_exposures]).to eq(2)
@@ -361,13 +374,37 @@ RSpec.describe StandardFlags::Exposures do
       expect(calls).to eq(3)
     end
 
-    it "skips units whose key lambda raises, leaving them to read alone" do
+    it "takes Contexts and Hashes as given, preloading through the unit's own from:" do
+      order = Struct.new(:id, :account)
       define_flags do
-        unit :account, from: ->(ctx) { ctx.account }, key: ->(account) { account.fetch(:id) }
+        unit :account, from: ->(ctx) { ctx.order&.account }
         experiment :home_hero, owner: "growth", variants: %w[control savings privacy], unit: :account
       end
       with_rule(:home_hero, variants: weights)
-      expect(StandardFlags.variants(:home_hero, for: [ { id: "1" }, :broken ]).values).to eq([ hashed("1"), "control" ])
+      first = StandardFlags::Context.new(actors: { order: order.new(1, account(1)) })
+      second = { order: order.new(2, account(2)) }
+      answers = StandardFlags.variants(:home_hero, for: [ first, second ])
+      expect(answers).to eq(first => hashed("1"), second => hashed("2"))
+      expect(store.reads.values_at(:exposures, :claim_exposures)).to eq([ 1, 1 ])
+      expect(answers[first]).to eq(StandardFlags.variant(:home_hero, for: first))
+    end
+
+    it "samples evaluate events like single reads" do
+      StandardFlags.config.evaluate_sample_rate = 1
+      with_rule(:home_hero, variants: weights)
+      events = []
+      callback = ->(*, payload) { events << payload[:key] }
+      ActiveSupport::Notifications.subscribed(callback, "evaluate.standard_flags") { StandardFlags.variants(:home_hero, for: [ 1, 2, 3 ]) }
+      expect(events).to eq(%i[home_hero home_hero home_hero])
+    end
+
+    it "skips units whose key lambda raises, leaving them to read alone" do
+      define_flags do
+        unit :account, from: ->(ctx) { ctx.account }, key: ->(account) { account.id }
+        experiment :home_hero, owner: "growth", variants: %w[control savings privacy], unit: :account
+      end
+      with_rule(:home_hero, variants: weights)
+      expect(StandardFlags.variants(:home_hero, for: [ account("1"), :broken ]).values).to eq([ hashed("1"), "control" ])
     end
   end
 
@@ -442,6 +479,15 @@ RSpec.describe StandardFlags::Exposures do
         expect(rows(:home_hero).size).to eq(1)
         expect(rows(:checkout_copy)).to eq([ [ "2", "short", 1 ] ])
         expect(store.exposure_counts([ :checkout_copy ])).to eq(checkout_copy: { "1" => { "short" => 1 } })
+      end
+
+      it "never purges a paused rule's exposures, since it may resume" do
+        with_rule(:home_hero, status: :paused, variants: weights)
+        with_rule(:checkout_copy, status: :paused, variants: copy_weights)
+        StandardFlags.config.exposure_retention = 0
+        expect(StandardFlags::Runtime.purge_exposures!).to eq({})
+        expect(store.purge_exposures(home_hero: Time.now.utc, checkout_copy: Time.now.utc)).to eq({})
+        expect(store.exposure_rows.size).to eq(3)
       end
     end
 

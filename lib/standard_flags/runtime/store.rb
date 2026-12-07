@@ -64,8 +64,8 @@ module StandardFlags
     #                                 rules whose counts changed.
     # * purge_exposures(cutoffs)    — `cutoffs` is `{ key => Time }`: deletes
     #                                 each rule's exposures older than its
-    #                                 time, unless the rule is running (which
-    #                                 is checked under a lock), and rebuilds
+    #                                 time, only while the rule is stopped
+    #                                 (checked under a lock), and rebuilds
     #                                 its counts. Returns `{ key => deleted }`.
     #
     # The write path (StandardFlags::Operations) calls `write`, which runs

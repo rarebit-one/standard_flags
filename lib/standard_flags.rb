@@ -138,10 +138,12 @@ module StandardFlags
       reader(for: binding.local_variable_get(:for)).variant(key)
     end
 
-    # `{ unit => variant }` for many units of one flag (records or keys of
-    # its unit), claiming each unit's exposure as `variant` would, in at
-    # most three queries: memberships (only when the rule has members or
-    # cohorts), exposures, and one claim for every unit not yet exposed.
+    # `{ item => variant }` for many units of one flag, claiming each unit's
+    # exposure as `variant` would, in at most four queries: memberships
+    # (only when the rule has members or cohorts), exposures, then a rule
+    # lock and one claim for every unit not yet exposed. Items are records
+    # or keys of the flag's unit, or Contexts / Hashes of actors (as `for:`
+    # takes them).
     #
     #   StandardFlags.variants(:home_hero, for: accounts) # => { account => "savings", ... }
     def variants(key, for:)

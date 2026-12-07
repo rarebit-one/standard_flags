@@ -66,7 +66,7 @@ namespace :flags do
       puts StandardFlags::Exposures.render_reconciled(changed)
     end
 
-    desc "Delete exposures past config.exposure_retention (never a running rule's)"
+    desc "Delete exposures past config.exposure_retention (stopped rules only)"
     task purge: :environment do
       deleted = StandardFlags::Runtime.purge_exposures!
       puts StandardFlags::Exposures.render_purged(deleted)

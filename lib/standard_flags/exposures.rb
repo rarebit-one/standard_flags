@@ -21,7 +21,8 @@ module StandardFlags
   # A claim is one statement: insert the unit's row unless one exists (the
   # first writer wins; a loser reads the winner's value back and serves it)
   # and bump the rule's exposure counts. Claims are memoised per unit of
-  # work, so asking twice in a request writes once. A claim that fails
+  # work, so asking twice in a request writes once; the second ask reports
+  # `:existing`. A claim that fails
   # serves the flag's fail value with ERROR / GENERAL for the rest of the
   # unit of work, and is reported once per process and error class.
   #
@@ -37,11 +38,14 @@ module StandardFlags
       claim(registry, definition, [ [ resolution, memo_key ] ]).first
     end
 
-    # `{ unit => Evaluation }` for many units of one flag (records or keys
-    # of its unit, as `preload` takes), in at most three queries: the
-    # units' memberships (only when the rule has members or cohorts), their
-    # exposures, and one claim for every unit not yet exposed. A lost race
-    # costs one more read.
+    # `{ item => Evaluation }` for many units of one flag, in at most four
+    # queries: the units' memberships (only when the rule has members or
+    # cohorts), their exposures, then, for the units not yet exposed, a lock
+    # on the rule row and one claim. A lost race costs one more read.
+    #
+    # Each item is a Context or a Hash of actors (used as given, as `for:`
+    # takes them), or the flag's unit's actor, a record or a key (read as
+    # `for: { unit => item }`).
     def evaluations(registry, key, units)
       units = Array(units)
       definition = registry[key.to_sym]
@@ -49,7 +53,7 @@ module StandardFlags
 
       Memo.open do
         contexts = units.to_h { |unit| [ unit, context_for(definition, unit) ] }
-        preload(registry, definition, units)
+        preload(registry, definition, contexts.values)
         pending = []
         found = contexts.to_h do |unit, context|
           memo_key, resolution = Evaluator.resolution(registry, definition, context)
@@ -58,8 +62,15 @@ module StandardFlags
         end
         claimed = claim(registry, definition, pending.map { |_, resolution, memo_key| [ resolution, memo_key ] })
         pending.each_with_index { |(unit, _, _), index| found[unit] = claimed[index] }
-        found
+        found.each { |unit, evaluation| observed(definition, contexts[unit], evaluation) }
       end
+    end
+
+    # What Evaluator.evaluate does after each read: compat counts and the
+    # sampled evaluate event.
+    def observed(definition, context, evaluation)
+      Runtime.track_compat(definition, context) if definition.compat_window?
+      Evaluator.sample(evaluation)
     end
 
     # Claims a batch of resolutions of one flag (so one rule and epoch) and
@@ -99,19 +110,22 @@ module StandardFlags
     end
 
     def context_for(definition, unit)
+      return Context.wrap(unit) if unit.is_a?(Context) || unit.is_a?(Hash)
+
       definition.unit ? Context.new(actors: { definition.unit => unit }) : Context.empty
     end
 
-    def preload(registry, definition, units)
+    # Unit keys through each context, as evaluation resolves them, so a
+    # unit whose `from:` reads through another object preloads too.
+    def preload(registry, definition, contexts)
       return unless definition.unit
 
-      Runtime.preload(definition.unit, units, registry: registry)
-      declared = registry.units[definition.unit]
-      keys = units.filter_map do |unit|
-        declared.key_for(unit)
+      keys = contexts.filter_map do |context|
+        Runtime.unit_key(registry, definition, context)
       rescue StandardError
         nil
       end
+      Runtime.preload_unit_keys(definition.unit, keys, registry: registry)
       Runtime.preload_exposures(registry, definition.unit, keys)
     end
 
@@ -181,7 +195,9 @@ module StandardFlags
                                          unit_key: candidate.unit_key, value: candidate.value, exposed_at: Time.now.utc)
         Runtime.remember_exposure(exposure)
         Reporting.instrument(:exposure, key: @definition.key, unit: candidate.unit, value: candidate.value, epoch: candidate.epoch)
-        settle(key, indexes, resolution_at(indexes).evaluation.with(exposure: :fresh))
+        evaluation = resolution_at(indexes).evaluation
+        # Later asks in this unit of work find the claim this one made.
+        settle(key, indexes, evaluation.with(exposure: :fresh), remember: evaluation.with(exposure: :existing))
       end
 
       # Another writer claimed these units first: serve what it recorded.
@@ -214,8 +230,8 @@ module StandardFlags
         settle(key, indexes, served)
       end
 
-      def settle(key, indexes, evaluation)
-        Memo.write(key, evaluation)
+      def settle(key, indexes, evaluation, remember: evaluation)
+        Memo.write(key, remember)
         indexes.each { |index| @results[index] = evaluation }
       end
 

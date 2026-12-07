@@ -36,7 +36,7 @@
 #   # config.segment_resolver = ->(name, context) { context.account&.in_segment?(name) }
 #   # (Through the OpenFeature provider, actors are keys (strings), not records.)
 #   # How long experiment exposures are kept (seconds, or ->(key) { seconds });
-#   # nil keeps them. A running rule's exposures are never purged.
+#   # nil keeps them. Only stopped rules' exposures are ever purged.
 #   # config.exposure_retention = 400 * 86_400
 #
 #   # Whose wire name requires_flag reports in meta.feature.

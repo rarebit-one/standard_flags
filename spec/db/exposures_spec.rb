@@ -42,11 +42,12 @@ RSpec.describe "the exposure ledger on Postgres", :db do
   describe "query counts", registry: registry do
     before { rule!(:home_hero, variant_weights: weights) }
 
-    it "costs one read and one claim for a fresh unit, asked any number of times in a unit of work" do
+    it "costs one read, a rule lock and one claim for a fresh unit, asked any number of times in a unit of work" do
       warm!
       fresh = DatabaseHelpers.queries { unit_of_work { 3.times { StandardFlags.variant(:home_hero, for: for_account(1)) } } }
-      expect(fresh.size).to eq(2)
+      expect(fresh.size).to eq(3)
       expect(fresh.first).to start_with(%(SELECT "standard_flags_exposures"))
+      expect(fresh[1]).to start_with("SELECT 1 FROM standard_flags_rules WHERE id = $1::bigint FOR UPDATE")
       expect(fresh.last).to start_with("WITH input")
     end
 
@@ -63,16 +64,16 @@ RSpec.describe "the exposure ledger on Postgres", :db do
       expect(counts).to eq("1" => { hashed(1) => 1 })
     end
 
-    it "answers a batch in two queries" do
+    it "answers a batch in three queries" do
       warm!
       accounts = (1..40).map { |id| account(id) }
       batch = DatabaseHelpers.queries { StandardFlags.variants(:home_hero, for: accounts) }
-      expect(batch.size).to eq(2)
+      expect(batch.size).to eq(3)
       expect(models::Exposure.count).to eq(40)
       expect(counts["1"].values.sum).to eq(40)
     end
 
-    it "answers a batch in three queries when the rule has members" do
+    it "answers a batch in four queries when the rule has members" do
       models::Rule.where(key: "home_hero").update_all(member_count: 1)
       models::Membership.create!(rule_id: models::Rule.pick(:id), unit: "account", unit_key: "41", value: "savings")
       models::State.update_all("revision = revision + 1")
@@ -80,7 +81,7 @@ RSpec.describe "the exposure ledger on Postgres", :db do
       more = (41..60).map { |id| account(id) }
       answers = nil
       batch = DatabaseHelpers.queries { answers = StandardFlags.variants(:home_hero, for: more) }
-      expect(batch.size).to eq(3)
+      expect(batch.size).to eq(4)
       expect(answers[account(41)]).to eq("savings")
       expect(models::Exposure.count).to eq(19)
     end
@@ -120,6 +121,46 @@ RSpec.describe "the exposure ledger on Postgres", :db do
       expect(served.map(&:exposure).tally).to eq(fresh: 1, existing: 3)
       expect(models::Exposure.count).to eq(1)
       expect(counts).to eq("1" => { hashed(9) => 1 })
+    end
+
+    it "never deadlocks two batches claiming overlapping units in opposite orders" do
+      id = models::Rule.pick(:id)
+      keys = (1..200).map(&:to_s)
+      written = race(2) do |index|
+        ordered = index.zero? ? keys : keys.reverse
+        store.claim_exposures(rule_id: id, epoch: 1, unit: :account, entries: ordered.map { |key| [ key, "control" ] }, replace: false)
+      end
+      expect(written.sum(&:size)).to eq(200)
+      expect(models::Exposure.count).to eq(200)
+      expect(counts).to eq("1" => { "control" => 200 })
+    end
+
+    it "never deadlocks two host transactions that each claim a unit, then the other's" do
+      id = models::Rule.pick(:id)
+      claim = ->(key) { store.claim_exposures(rule_id: id, epoch: 1, unit: :account, entries: [ [ key, "control" ] ], replace: false) }
+      race(2) do |index|
+        models::Record.transaction do
+          claim.call(index.to_s)
+          sleep 0.05
+          claim.call((1 - index).to_s)
+        end
+      end
+      expect(models::Exposure.pluck(:unit_key)).to contain_exactly("0", "1")
+      expect(counts).to eq("1" => { "control" => 2 })
+    end
+
+    it "keeps non-sticky counts exact while writers race to change units' values" do
+      id = models::Rule.pick(:id)
+      keys = (1..20).map(&:to_s)
+      race(4) do |index|
+        keys.each do |key|
+          value = (index + key.to_i).even? ? "control" : "savings"
+          store.claim_exposures(rule_id: id, epoch: 1, unit: :account, entries: [ [ key, value ] ], replace: true)
+        end
+      end
+      rows = models::Exposure.group(:value).count
+      expect(counts["1"].reject { |_, n| n.zero? }).to eq(rows)
+      expect(counts["1"].values.sum).to eq(20)
     end
 
     it "serves a loser the winner's recorded variant" do
@@ -185,18 +226,19 @@ RSpec.describe "the exposure ledger on Postgres", :db do
         .to eq(home_hero: { "1" => { "savings" => 2 }, "2" => { "control" => 1 } }, strict_gates: {})
     end
 
-    it "purges a stopped rule's old exposures, never a running rule's, and recounts" do
+    it "purges a stopped rule's old exposures, never a running or paused rule's, and recounts" do
       running = rule!(:home_hero, variant_weights: weights)
+      paused = rule!(:strict_gates, status: "paused")
       stopped = rule!(:logged_checkout, status: "stopped", stop_value: "on")
       old = Time.now.utc - (10 * 86_400)
-      [ [ running, "1", old ], [ stopped, "1", old ], [ stopped, "2", Time.now.utc ] ].each do |owner, key, at|
+      [ [ running, "1", old ], [ paused, "1", old ], [ stopped, "1", old ], [ stopped, "2", Time.now.utc ] ].each do |owner, key, at|
         models::Exposure.create!(rule_id: owner.id, epoch: 1, unit: "account", unit_key: key, value: "on", exposed_at: at)
       end
       StandardFlags.config.exposure_retention = 86_400
       expect(StandardFlags::Runtime.purge_exposures!).to eq(logged_checkout: 1)
-      expect(models::Exposure.where(rule_id: running.id).count).to eq(1)
+      expect(models::Exposure.where(rule_id: [ running.id, paused.id ]).count).to eq(2)
       expect(counts(:logged_checkout)).to eq("1" => { "on" => 1 })
-      expect(store.purge_exposures(home_hero: Time.now.utc)).to eq({})
+      expect(store.purge_exposures(home_hero: Time.now.utc, strict_gates: Time.now.utc)).to eq({})
     end
   end
 
@@ -236,6 +278,22 @@ RSpec.describe "the exposure ledger on Postgres", :db do
       broken = StandardFlags::Runtime::ActiveRecordStore.new
       allow(models::Record).to receive(:with_connection).and_raise(ActiveRecord::ConnectionNotEstablished)
       expect(broken.exposures?).to be(false)
+    end
+
+    it "looks again for the ledger a minute after finding none" do
+      fresh = StandardFlags::Runtime::ActiveRecordStore.new
+      clock = [ 100.0 ]
+      allow(fresh).to receive(:monotonic) { clock.first }
+      models::Record.transaction do
+        drop_exposure_schema!
+        expect(fresh.exposures?).to be(false)
+        raise ActiveRecord::Rollback
+      end
+      expect(fresh.exposures?).to be(false)
+      clock[0] += StandardFlags::Runtime::ActiveRecordStore::RECHECK
+      allow(models::Rule).to receive(:reset_column_information).and_call_original
+      expect(fresh.exposures?).to be(true)
+      expect(models::Rule).to have_received(:reset_column_information).once
     end
 
     it "keeps serving experiments by hash, records nothing, and warns" do

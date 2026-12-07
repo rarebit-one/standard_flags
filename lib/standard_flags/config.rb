@@ -106,8 +106,9 @@ module StandardFlags
     attr_accessor :membership_retention
     # How long exposures are kept: nil (the default) keeps them; seconds, or
     # `call(key)` returning seconds (or nil to keep that flag's), deletes
-    # older ones through `flags:exposures:purge` and PurgeJob. A running
-    # rule's exposures are never purged, whatever this says.
+    # older ones of stopped rules through `flags:exposures:purge` and
+    # PurgeJob. A running or paused rule's are never purged, whatever this
+    # says.
     attr_reader :exposure_retention
     # Whether each process records which flags it evaluated, writing
     # standard_flags_rules.last_evaluated_at for `flags:stale`, and at most
