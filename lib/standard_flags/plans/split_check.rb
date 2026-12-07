@@ -132,8 +132,10 @@ module StandardFlags
         return (rule.fallthrough_value == rollout ? "its fallthrough value" : nil) if rule.fallthrough_value
 
         definition = target.registry[target.key]
+        return nil unless definition
+
         env = target.registry.current_env
-        [ nil, *definition.platform_default.keys ].each do |platform|
+        [ nil, *Array(definition.platform_default&.keys) ].each do |platform|
           next unless Runtime.wire(definition.default_for(env, platform)) == rollout
 
           return platform ? "its code default for #{platform}" : "its code default"
