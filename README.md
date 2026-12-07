@@ -683,7 +683,8 @@ and is `fresh?` again, and its `exposure.standard_flags` event fires twice.
 
 **Failures.** If the claim can't be written, or the unit's exposure can't
 be read, the flag serves its `fail:` value (an experiment's first variant)
-with `ERROR` / `GENERAL` for the rest of the unit of work. This is reported
+with `ERROR` / `GENERAL` for the rest of the unit of work, to every context
+of that unit (peeks and payloads included), not only the one that asked. This is reported
 once per process and error class, by class only.
 
 **Lists.** `StandardFlags.variants(:home_hero, for: visitors)` answers many

@@ -32,6 +32,10 @@ module StandardFlags
     # `[LEDGER_MEMO, rule id, unit key]` lists the memo keys (evaluations
     # and claims) that read or recorded that ledger row.
     LEDGER_MEMO = :standard_flags_exposure_ledger
+    # `[FAILED_MEMO, rule id, unit key]` holds the fail value once a claim
+    # (or the read it needed) failed for that rule and unit in this unit of
+    # work.
+    FAILED_MEMO = :standard_flags_exposure_failed
 
     module_function
 
@@ -124,6 +128,28 @@ module StandardFlags
       Memo.delete(index_key)
     end
 
+    # Once a claim for a rule and unit fails, every context of that unit
+    # serves the fail value for the rest of the unit of work: the memoised
+    # answers are dropped, and `adjust` turns each new resolution that
+    # depends on the pair into the fail value.
+    def fail!(rule_id, unit_key, served)
+      invalidate(rule_id, unit_key)
+      Memo.write([ FAILED_MEMO, rule_id, unit_key ], served)
+    end
+
+    def failed?(rule_id, unit_key)
+      Memo.key?([ FAILED_MEMO, rule_id, unit_key ])
+    end
+
+    # The resolution as it stands, or the fail value if a claim for its
+    # ledger pair failed in this unit of work.
+    def adjust(resolution)
+      pair = resolution.ledger
+      return resolution unless pair && Memo.key?([ FAILED_MEMO, *pair ])
+
+      Evaluator::Resolution.new(evaluation: Memo.fetch([ FAILED_MEMO, *pair ]) { nil }, candidate: nil, ledger: pair)
+    end
+
     # Per unit of work, one claim per rule, epoch, unit key and value.
     def claim_key(candidate)
       [ CLAIMS_MEMO, candidate.rule_id, candidate.epoch, candidate.unit_key, candidate.value ]
@@ -207,6 +233,11 @@ module StandardFlags
       def run_round(groups)
         writes = []
         groups.each do |key, indexes|
+          # A claim for this unit failed earlier in the batch (or unit of
+          # work): it fails here too, whatever was resolved before that.
+          candidate = candidate_at(indexes)
+          next failed(key, indexes) if Exposures.failed?(candidate.rule_id, candidate.unit_key)
+
           if Memo.key?(key)
             remembered = Memo.fetch(key) { nil }
             indexes.each { |index| @results[index] = remembered }
@@ -214,7 +245,6 @@ module StandardFlags
           end
 
           resolution, = @pending[indexes.first]
-          candidate = resolution.candidate
           case standing(candidate)
           when :failed then failed(key, indexes)
           when :existing then settle(key, indexes, resolution.evaluation.with(exposure: :existing))
@@ -312,10 +342,17 @@ module StandardFlags
         settle(key, indexes, served.with(exposure: :existing))
       end
 
-      # The fail value for the rest of the unit of work, peeks included.
+      # The fail value for the rest of the unit of work, for every context
+      # of the unit, peeks and payloads included.
       def failed(key, indexes)
         served = Evaluation.build(@definition, @definition.fail_value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL)
-        indexes.each { |index| Memo.write(@pending[index][1], Evaluator::Resolution.new(evaluation: served, candidate: nil)) }
+        candidate = candidate_at(indexes)
+        Exposures.fail!(candidate.rule_id, candidate.unit_key, served)
+        indexes.each do |index|
+          resolution, memo_key = @pending[index]
+          Memo.write(memo_key, Evaluator::Resolution.new(evaluation: served, candidate: nil, ledger: resolution.ledger))
+          Exposures.index(resolution.ledger, memo_key)
+        end
         settle(key, indexes, served)
       end
 

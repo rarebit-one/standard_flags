@@ -52,7 +52,7 @@ module StandardFlags
     def resolution(registry, definition, context)
       memo_key = memo_key(registry, definition, context)
       resolved = Memo.fetch(memo_key) do
-        resolve(registry, definition, context).tap { |found| Exposures.index(found.ledger, memo_key) }
+        Exposures.adjust(resolve(registry, definition, context)).tap { |found| Exposures.index(found.ledger, memo_key) }
       end
       [ memo_key, resolved ]
     end
