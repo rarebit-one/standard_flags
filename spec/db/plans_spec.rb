@@ -202,6 +202,39 @@ RSpec.describe "rollout plans on Postgres", :db, :plans, registry: PlanHelpers::
     expect(op(plan_ops::StartPlan, :quick, target: :new_checkout)).to be_success
   end
 
+  describe "a Pause from another connection between a plan's drift check and its write (Codex P1)" do
+    # Armed after StartPlan, so the plan's next Ramp is the one raced.
+    def pause_before_next_ramp
+      paused = false
+      allow(StandardFlags::Operations::Ramp).to receive(:call).and_wrap_original do |original, *args, **options|
+        unless paused
+          paused = true
+          in_thread { StandardFlags::Operations::Pause.call(:new_checkout, actor: system_actor, reason: "emergency") }.value
+            .then { |result| expect(result).to be_success }
+        end
+        original.call(*args, **options)
+      end
+    end
+
+    it "refuses AdvancePlan, leaving the flag paused and the run on its stage" do
+      run_id = op!(plan_ops::StartPlan, :quick, target: :new_checkout).value[:run][:id]
+      pause_before_next_ramp
+      result = op(plan_ops::AdvancePlan, run_id)
+      expect(result.code).to eq(:target_drift)
+      expect(rule_bps).to eq([ 500, "paused" ])
+      expect(runs.find(run_id)).to have_attributes(status: "running", stage_bps: 500)
+    end
+
+    it "holds the plan from the tick" do
+      run_id = op!(plan_ops::StartPlan, :quick, target: :new_checkout).value[:run][:id]
+      pause_before_next_ramp
+      travel 601
+      expect(actions(tick!)).to eq([ :halted ])
+      expect(runs.find(run_id)).to have_attributes(status: "halted", halt_action: "hold", halt_cause: "drift", stage_bps: 500)
+      expect(rule_bps).to eq([ 500, "paused" ])
+    end
+  end
+
   it "keeps a stopped flag's exposures while a plan on it is halted, and purges them once it is cancelled" do
     run_id = op!(plan_ops::StartPlan, :quick, target: :new_checkout).value[:run][:id]
     op!(plan_ops::Stop, :new_checkout, serve: false)

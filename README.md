@@ -1448,8 +1448,14 @@ only one tick runs at a time across processes; a second tick returns
    last one.
 
 Each transition is an operation pinned to the revision the tick read, so a
-person's change made in between wins. **A halted plan never resumes by
-itself.**
+person's change made in between wins. A flag target's writes are pinned
+too: `Ramp` and `Start` expect the rule revision the plan operation's
+checks read, so a change landing between `AdvancePlan`'s drift check and
+its write (an emergency `Pause`, say) refuses it with `:target_drift`
+instead of being undone, and the tick then holds the plan for drift (or,
+if the change left the flag on its stage, tries again on the next tick).
+`StartPlan` and `ResumePlan` refuse the same way. **A halted plan never
+resumes by itself.**
 
 For a flag, drift is the rule's status and percentage, and a fallthrough
 value set to the rollout value (which serves the rollout to every unit,
@@ -1501,7 +1507,9 @@ An app record target must answer five questions:
 
 The gem never writes the record itself. `apply_bps!` and `halt!` run inside
 the plan operation's transaction, so a refused step leaves the record as it
-was. What happens to units a rollout has already reached (rollback, say)
+was. The gem can't pin a record's revision the way it pins a flag rule's:
+if a person can change the record while a plan runs, lock it (or check it
+again) in `apply_bps!` and raise to refuse. What happens to units a rollout has already reached (rollback, say)
 stays with the app.
 
 ### Operations

@@ -18,7 +18,9 @@ module StandardFlags
     # 5. Then AdvancePlan moves it on (or completes it after the last stage).
     #
     # Each transition is an operation pinned to the revision the decision
-    # read, so a person's change in between wins. A run whose plan is no
+    # read, so a person's change in between wins: the run's lock_version,
+    # and (through FlagTarget) the flag rule's as AdvancePlan's drift check
+    # read it. A target changed under AdvancePlan holds the plan here. A run whose plan is no
     # longer declared, or whose target can't be found, is skipped. Every
     # failure (those, a refused transition, anything unexpected) is reported
     # once per run and kind in each process, and kept in the run's
@@ -143,7 +145,21 @@ module StandardFlags
         result = Operations::AdvancePlan.call(run.id, actor: actor, reason: "stage baked, sampled and guarded",
                                                       expected_revision: run.lock_version, registry: registry,
                                                       evidence: evidence)
+        return drifted(run, result) if result.code == :target_drift
+
         transition(run, result) { result.value[:completed] ? :completed : :advanced }
+      end
+
+      # AdvancePlan found the target changed after step 1 looked (or while it
+      # moved it), and rolled back. Off its stage now, the plan holds, as
+      # step 1 would have; a change that left it on its stage (a description,
+      # say) is no drift, and the next tick takes it up again.
+      def drifted(run, result)
+        target = Plans.resolve_target(run.target_type, run.target_key, registry: registry)
+        observed = target.drift(run.stage_bps)
+        return outcome(run, :stale, "target_drift: #{result.errors.join('; ')}") unless observed
+
+        halt(run, :drift, :hold, Plans.drift_message(run, target, observed), { observed: observed })
       end
 
       def halt(run, cause, action, reason, evidence)

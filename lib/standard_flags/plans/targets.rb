@@ -17,12 +17,19 @@ module StandardFlags
     # * check_start!           — raises when a plan can't sensibly start on it.
     #
     # Each raises Operations::Failure when the change is refused, which
-    # fails (and rolls back) the plan operation driving it.
+    # fails (and rolls back) the plan operation driving it. A target changed
+    # outside the plan between what the operation read (drift, current_bps,
+    # check_start!) and its write refuses with :target_drift.
 
     # A flag's runtime rule, ramped through the audited Ramp operation (then
     # Start, if the rule isn't running) and halted through Pause. Each writes
     # its own `standard_flags.flag.*` audit row, as the plan's actor, inside
-    # the plan operation's transaction. The flag has no population of its own
+    # the plan operation's transaction. Ramp and Start expect the rule
+    # revision (lock_version) the plan operation's checks read, so a Pause
+    # (or any change) landing in between is never undone: the write is
+    # refused as stale under the rule's lock, and the plan operation fails
+    # with :target_drift. On Postgres the first write's row lock then holds
+    # until the plan's transaction commits. The flag has no population of its own
     # yet, so a plan with `min_sample:` on a flag needs `sample:`. (The seam:
     # for a flag that logs exposures, `population` can count the current
     # epoch's exposures since the stage started, once the ledger offers a
@@ -80,16 +87,34 @@ module StandardFlags
         nil
       end
 
-      # The Start decision reads the rule again after the Ramp (or its
-      # skip), so a Restart that committed meanwhile is seen.
+      # Ramp (unless the rule is at `bps`), then Start (unless it is
+      # running), each expecting the revision the plan read: the rule as
+      # the checks saw it (0 when there was none, which a rule the Ramp
+      # creates has), then as the Ramp left it. A rule someone else
+      # already left serving `bps` (a Restart or Start that committed after
+      # the read) leaves nothing to do: the plan carries on with the rule as
+      # it is now, on its current epoch. Any other change refuses
+      # (:target_drift).
       def apply_bps!(bps, actor:, reason:)
-        run(Operations::Ramp, actor, reason, bps: bps) unless rule&.percentage_bps == bps
+        revision = rule ? rule.lock_version : 0
+        revision = run(Operations::Ramp, actor, reason, revision, bps: bps)[:revision] unless rule&.percentage_bps == bps
         forget
-        start!(bps, actor, reason) unless rule&.running?
+        run(Operations::Start, actor, reason, revision) unless serving?(bps)
+      rescue Operations::Failure => e
+        raise unless e.code == :stale_revision
+
+        forget
+        return if serving?(bps)
+
+        raise Operations::Failure.new(:target_drift, "#{label} was changed outside the plan while it was moving to " \
+                                                     "#{Plans.percent(bps)} (revision #{rule&.lock_version.inspect}, not " \
+                                                     "#{revision.inspect}); a plan never undoes that")
       end
 
+      # Not pinned: a pause is the safe direction, and a change that raced
+      # it must not turn it into a refused pause.
       def halt!(actor:, reason:)
-        run(Operations::Pause, actor, reason) if rule&.running?
+        run(Operations::Pause, actor, reason, nil) if rule&.running?
       end
 
       private
@@ -115,21 +140,17 @@ module StandardFlags
         remove_instance_variable(:@rule) if defined?(@rule)
       end
 
-      # A Start refused because the rule is already running at `bps` (a
-      # Restart or Start that committed after the read) leaves nothing to
-      # do: the plan carries on with the rule as it is now, on its current
-      # epoch.
-      def start!(bps, actor, reason)
-        run(Operations::Start, actor, reason)
-      rescue Operations::Failure
-        forget
-        raise unless rule&.running? && rule.percentage_bps == bps
+      # Running at `bps`, with no fallthrough serving the rollout to all.
+      def serving?(bps)
+        current = rule
+        current&.running? && current.percentage_bps == bps && fallthrough_rollout(current).nil?
       end
 
-      def run(operation, actor, reason, **args)
+      # The operation's value, expecting `revision` (nil: unchecked).
+      def run(operation, actor, reason, revision, **args)
         forget
-        result = operation.call(key, actor: actor, reason: reason, registry: registry, **args)
-        return result if result.success?
+        result = operation.call(key, actor: actor, reason: reason, registry: registry, expected_revision: revision, **args)
+        return result.value if result.success?
 
         raise Operations::Failure.new(result.code, "#{operation.operation_name} :#{key} failed: #{result.errors.join('; ')}")
       end

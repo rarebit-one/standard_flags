@@ -312,29 +312,36 @@ RSpec.describe StandardFlags::Operations::PlanOperation, :plans, registry: PlanH
   end
 
   describe "a flag target's start after a racing write (review L2)" do
-    it "carries on when another Start set the rule running at the stage after StartPlan read it" do
-      store.put_rule(:new_checkout, status: :paused, percentage_bps: 500)
+    # Runs `race` (as a person, once) when the plan's first Start is called,
+    # as if it had committed after StartPlan read the rule.
+    def race_start(&race)
       raced = false
       allow(StandardFlags::Operations::Start).to receive(:call).and_wrap_original do |original, *args, **options|
         unless raced
           raced = true
-          store.put_rule(:new_checkout, status: :running) # committed by someone else meanwhile
+          race.call(original)
         end
         original.call(*args, **options)
       end
+    end
+
+    before { store.put_rule(:new_checkout, status: :paused, percentage_bps: 500) }
+
+    it "carries on when another Start set the rule running at the stage after StartPlan read it" do
+      race_start { |original| original.call(:new_checkout, actor: system_actor, reason: "a person") }
       expect(start(:quick, target: :new_checkout)).to be_success
       expect(store.rule(:new_checkout)).to have_attributes(status: "running", percentage_bps: 500)
     end
 
-    it "still fails when the rule another write left running isn't at the stage" do
-      store.put_rule(:new_checkout, status: :paused, percentage_bps: 500)
-      allow(StandardFlags::Operations::Start).to receive(:call).and_wrap_original do |original, *args, **options|
-        store.put_rule(:new_checkout, status: :running, percentage_bps: 700)
-        original.call(*args, **options)
+    it "refuses (:target_drift) when the racing write left the rule anywhere else" do
+      race_start do |original|
+        op!(plan_ops::Ramp, :new_checkout, bps: 700)
+        original.call(:new_checkout, actor: system_actor, reason: "a person")
       end
       result = start(:quick, target: :new_checkout)
-      expect(result.errors.first).to include("start :new_checkout failed", "is running")
+      expect([ result.code, result.errors.first ]).to match([ :target_drift, include("flag:new_checkout was changed outside the plan") ])
       expect(StandardFlags::Plans.store.runs(limit: 5)).to be_empty
+      expect(store.rule(:new_checkout)).to have_attributes(status: "running", percentage_bps: 700)
     end
   end
 

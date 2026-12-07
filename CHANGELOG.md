@@ -58,9 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     to a first stage.
   - AdvancePlan and ResumePlan refuse (`:target_drift`) a target changed
     outside the plan.
-  - A StartPlan whose `Start` finds the rule already running at the stage
-    (a Restart or Start that committed after it read the rule) carries on,
-    on the rule's current epoch.
+  - A flag target's `Ramp` and `Start` expect the rule revision the plan
+    operation's checks read, so a change landing between the check and the
+    write (an operator's `Pause`) is never undone: the operation refuses
+    with `:target_drift`, and the tick holds the plan for drift. A rule
+    someone else already left running at the stage (a Restart or Start that
+    committed after the read) lets the plan carry on, on its current epoch.
   - A pause the target refuses still halts the plan, as a hold, and is
     reported.
   - CancelPlan ends a running or halted plan and leaves its target as it is.
