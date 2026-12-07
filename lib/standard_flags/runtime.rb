@@ -249,15 +249,21 @@ module StandardFlags
       # Deletes exposures older than `config.exposure_retention` allows, for
       # stopped rules only: a running or paused rule's exposures are never
       # purged, whatever the policy says, since purging them would re-roll
-      # its units when it serves (or resumes). Draft rules have none.
+      # its units when it serves (or resumes). Draft rules have none. A
+      # stopped flag that a running or halted rollout plan targets is spared
+      # too: the plan may resume, and its ledger is the plan's evidence
+      # (Plans.active_flag_keys; when the plan runs can't be read, nothing
+      # is purged and the error is raised).
       # Returns `{ key => deleted }`; empty when no retention is configured.
       # Run by `flags:exposures:purge` and PurgeJob.
       def purge_exposures!(now: Time.now.utc)
         retention = StandardFlags.config.exposure_retention
         return {} if retention.nil? || !exposures?
 
-        cutoffs = store.load.rules.each_with_object({}) do |rule, found|
-          next unless rule.stopped?
+        stopped = store.load.rules.select(&:stopped?)
+        spared = stopped.empty? ? Set.new : Plans.active_flag_keys
+        cutoffs = stopped.each_with_object({}) do |rule, found|
+          next if spared.include?(rule.key)
 
           seconds = retention.respond_to?(:call) ? retention.call(rule.key) : retention
           found[rule.key] = now - seconds if seconds

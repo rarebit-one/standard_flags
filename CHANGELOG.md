@@ -7,6 +7,119 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **One new, additive migration** for rollout plans:
+  `bin/rails g standard_flags:migrations` adds only
+  `create_standard_flags_plan_runs` (the runs and the tick's lease table)
+  to an app that has the others. Apps that don't use plans need not run it;
+  nothing reads the tables until a plan operation or the tick runs, or a
+  plan is declared.
+- `StandardFlags::Events.auditable` gains six `standard_flags.plan.*`
+  events, and `StandardFlags::MCP.tools` gains six plan tools; a host that
+  registers every tool, or subscribes standard_audit to every event, picks
+  them up. `list_plans` answers empty lists without a query when no plan is
+  declared.
+- With a plan declared in `config/flags.rb`, `StandardFlags::HealthCheck`'s
+  row also carries plan warnings (halted, stuck or unticked plans).
+- An app that declares no plan and sets no `config.plan_store` never
+  touches a plan store, so a custom `config.runtime_store` works as before.
+  An app with its own runtime store that declares plans should set
+  `config.plan_store` to a store its processes share: by default its runs
+  live in memory, per process.
+
+### Added
+
+- **Rollout plans** (`StandardFlags::Plans`). A template declared in
+  `config/flags.rb` (`plan :name, stages:, bake:, min_sample:, sample:,
+  guards:, on_halt:, target:`) and a run in `standard_flags_plan_runs`
+  ramp one target through stages. Stages are validated so that steps are
+  capped at 50% until the final jump: any stage above 5,000 bps must be
+  10,000. A run keeps the template's stages, bake and min_sample as they
+  were at start, so editing the template changes new runs only.
+- **Targets:** a flag's runtime rule, ramped through the audited `Ramp`,
+  `Start` and `Pause` operations, or an app record declared with
+  `plan_target :name, find:`. A record answers `current_bps`,
+  `apply_bps!(bps, actor:)`, `halt!(actor:)`, `salt` and `population`, and
+  its writes run inside the plan operation's transaction.
+- **Operations** `StartPlan`, `AdvancePlan`, `HaltPlan`, `ResumePlan` and
+  `CancelPlan` (`Operations::PLANS`).
+  - Each authorises `flags:ramp` on `plan:<name>` and on the target (the
+    flag key, or `<type>:<key>` for a record), and checks
+    `expected_revision`.
+  - Each writes one `standard_flags.plan.*` audit row per transition, with
+    the run's state before and after and the evidence the tick acted on
+    (counts only).
+  - StartPlan never ramps a target down, refuses while another plan is
+    running on the target, supersedes a halted one, and refuses a flag
+    whose fallthrough value already serves the rollout value (ResumePlan
+    refuses that too). A running experiment with weights and no percentage
+    splits every unit, so it reads as 10,000 bps and is never ramped down
+    to a first stage.
+  - AdvancePlan and ResumePlan refuse (`:target_drift`) a target changed
+    outside the plan.
+  - A flag target's `Ramp` and `Start` expect the rule revision the plan
+    operation's checks read, so a change landing between the check and the
+    write (an operator's `Pause`) is never undone: the operation refuses
+    with `:target_drift`, and the tick holds the plan for drift. A rule
+    someone else already left running at the stage (a Restart or Start that
+    committed after the read) lets the plan carry on, on its current epoch.
+  - A pause the target refuses still halts the plan, as a hold, and is
+    reported.
+  - CancelPlan ends a running or halted plan and leaves its target as it is.
+- **`StandardFlags::Plans.tick!` and `StandardFlags::PlanTickJob`**, which
+  the app schedules (SolidQueue recurring, say).
+  - It is single-flight under a lease row taken and given back by single
+    statements, so it holds behind transaction-mode poolers. Repeated skips
+    and a tick outliving its lease are reported.
+  - A target paused, stopped or ramped outside the plan, or a flag whose
+    fallthrough value was set to the rollout value, holds the plan (cause
+    `drift`) instead of being undone. Weights, conditions, cohorts,
+    members and a `Ramp` of the value alone are not watched (see the
+    README).
+  - Guards are checked on every tick: a trip halts for harm at once.
+  - A stage advances once it has baked, reached `min_sample:` and passed its
+    guards. A stage still thin after twice its bake halts.
+  - By default harm pauses the target, and a thin sample or a sample ratio
+    mismatch holds it. A halted plan never resumes by itself.
+  - Each run keeps a light heartbeat (`last_checked_at`, `last_error`) that
+    never moves its revision.
+  - A plan removed from the code, a record that is gone, and a refused
+    transition are each reported once per process.
+- **Threshold guards** (`{ name:, counts:, max_rate:, min_trials: }`),
+  labelled `sequential: false`, and a guard interface (`name`,
+  `check(stage)` → `Plans::Verdict` with `:pass`, `:trip`, `:thin` or
+  `:srm` and the counts) that sequential guards can implement.
+- **Alerts:** a halt publishes `plan_halted.standard_flags`, which the
+  Logger subscriber logs as a warning. A halt no person asked for, or a
+  refused pause, is also reported as `StandardFlags::Plans::Halted` through
+  `config.error_reporter` / Rails.error.
+  `plan_tick.standard_flags` counts each tick's actions.
+- **Exposure purges spare plan targets:** a stopped flag that a running or
+  halted plan targets keeps its exposures until the plan ends.
+- **Restart, Start, Restore and the exposure import spare plan targets
+  too:** `Restart(fresh: true)` is refused (`:plan_active`, naming the
+  plan) while a running or halted plan targets the flag, since a new salt
+  would reshuffle the plan's units mid-plan. `Start`, a same-epoch
+  `Restart` and a restore setting the flag running are refused while a
+  halted plan targets it, since a halted plan checks no guards (use
+  `ResumePlan`, or `CancelPlan` first); the plan's own steps pass by the
+  run they drive. A `Start` or same-epoch restart under a running plan
+  goes through. `Restore` skips plan targets with a note, and
+  `flags:import_exposures APPLY=1` is refused on one
+  (`Exposures::Import::PlanActive`; a dry run names the plan), since
+  imported rows exposed during the stage would count as its evidence.
+- **Plan health warnings** (`Plans.health_warnings`) cover halted plans,
+  running plans with a tick error, and running plans not ticked for 30
+  minutes. They appear on `StandardFlags::HealthCheck` when plans are
+  declared, and on `StandardFlags::PlanHealthCheck`, an optional row of
+  their own.
+- **MCP tools** `list_plans`, `start_plan`, `advance_plan`, `halt_plan`,
+  `resume_plan` and `cancel_plan`.
+- **`config.plan_store`**, for a store other than the default: the
+  ActiveRecord one when runtime rules live in the ActiveRecord store, else
+  a `Plans::MemoryStore` per runtime store.
+
 ## [0.6.0] - 2026-12-07
 
 ### Upgrade notes

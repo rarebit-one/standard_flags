@@ -8,9 +8,11 @@ module StandardFlags
     # memberships and the single-row state), one creating the compat stats
     # table (config.track_compat), one creating the exposure ledger
     # (experiments and `log_exposure:` flags), one adding the ledger's
-    # first_exposed_at (when each unit was first seen), and one adding
+    # first_exposed_at (when each unit was first seen), one adding
     # experiment columns (a rule description and its weight history) to the
-    # rules table. Keys are UUIDs when the app generates UUID primary keys.
+    # rules table, and one creating the rollout plan runs table
+    # (StandardFlags::Plans). Keys are UUIDs when the app generates UUID
+    # primary keys.
     #
     # Each is skipped when a migration with the same name already exists, or
     # when its table already exists in the app's database (an app that
@@ -25,12 +27,14 @@ module StandardFlags
       EXPOSURES_MIGRATION_NAME = "create_standard_flags_exposures".freeze
       FIRST_SEEN_MIGRATION_NAME = "add_standard_flags_exposure_first_seen".freeze
       EXPERIMENT_MIGRATION_NAME = "add_standard_flags_experiment_columns".freeze
+      PLAN_RUNS_MIGRATION_NAME = "create_standard_flags_plan_runs".freeze
       MIGRATION_NAMES = [ MIGRATION_NAME, COMPAT_MIGRATION_NAME, EXPOSURES_MIGRATION_NAME, FIRST_SEEN_MIGRATION_NAME,
-                          EXPERIMENT_MIGRATION_NAME ].freeze
+                          EXPERIMENT_MIGRATION_NAME, PLAN_RUNS_MIGRATION_NAME ].freeze
       # The table each migration creates (the first of several, for the
       # runtime-rule tables).
       TABLES = { MIGRATION_NAME => "standard_flags_rules", COMPAT_MIGRATION_NAME => "standard_flags_compat_stats",
-                 EXPOSURES_MIGRATION_NAME => "standard_flags_exposures" }.freeze
+                 EXPOSURES_MIGRATION_NAME => "standard_flags_exposures",
+                 PLAN_RUNS_MIGRATION_NAME => "standard_flags_plan_runs" }.freeze
       # A migration that adds a column, by the table and the column it adds.
       COLUMNS = { FIRST_SEEN_MIGRATION_NAME => %w[standard_flags_exposures first_exposed_at],
                   EXPERIMENT_MIGRATION_NAME => %w[standard_flags_rules weight_history] }.freeze

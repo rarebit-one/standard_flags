@@ -13,8 +13,8 @@ module StandardFlags
   #     end
   #   end
   #
-  # Reads (ListFlags, GetFlag, ListMembers, ListCohorts, GetCohort) ask
-  # `config.authorize` for "flags:read"; writes go through
+  # Reads (ListFlags, GetFlag, ListMembers, ListCohorts, GetCohort,
+  # ListPlans) ask `config.authorize` for "flags:read"; writes go through
   # StandardFlags::Operations, which authorise, refuse pins, validate and
   # audit, and need `reason`. A failed operation's error code is the
   # Result's (`pinned_by_env`, `stale_revision`, `unauthorized`, ...).
@@ -301,11 +301,13 @@ require "standard_flags/mcp/members"
 require "standard_flags/mcp/cohorts"
 require "standard_flags/mcp/gating"
 require "standard_flags/mcp/experiments"
+require "standard_flags/mcp/plans"
 
 module StandardFlags
   module MCP
     TOOLS = [ ListFlags, GetFlag, StartFlag, PauseFlag, StopFlag, RampFlag, SetFlagValue,
               ListMembers, AddMembers, RemoveMembers, ListCohorts, GetCohort,
-              ExperimentStatus, ExperimentSrm, SetWeights, Restart ].freeze
+              ExperimentStatus, ExperimentSrm, SetWeights, Restart,
+              ListPlans, StartPlan, AdvancePlan, HaltPlan, ResumePlan, CancelPlan ].freeze
   end
 end

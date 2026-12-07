@@ -301,16 +301,18 @@ bin/rails g standard_flags:install --runtime   # new installs: also writes the m
 bin/rails db:migrate
 ```
 
-The generator writes five migrations: the runtime-rule tables,
+The generator writes six migrations: the runtime-rule tables,
 `standard_flags_compat_stats` for [compatibility windows](#compatibility-windows),
 `standard_flags_exposures` (plus two columns on the rules table) for
 [experiments and exposures](#experiments-and-exposures), the ledger's
 `first_exposed_at` (when each unit was first seen, never moved by a change of
-value; added concurrently, with its index), and two more rule columns
+value; added concurrently, with its index), two more rule columns
 (`description`, `weight_history`) for
-[experiment surfaces](#changing-and-reading-an-experiment).
+[experiment surfaces](#changing-and-reading-an-experiment), and
+`standard_flags_plan_runs` (with the tick's lease table) for
+[rollout plans](#rollout-plans).
 Each is skipped when its migration file already exists, or when its table
-(or, for the last two, its column) already exists in the database (an app that squashed or deleted the first
+(or, for the two that add columns, its column) already exists in the database (an app that squashed or deleted the first
 migration), so running it again after upgrading the gem adds only the new,
 additive one. `--no-check-tables` skips the database check.
 
@@ -720,6 +722,8 @@ otherwise: seconds, or `->(key) { seconds or nil }` per flag.
 older exposures of **stopped** rules only. A running or paused rule's
 exposures are never purged, whatever the policy says: purging them would
 re-roll its units, now or when it resumes (a rollout plan's halt pauses).
+A stopped flag that a running or halted rollout plan targets is spared as
+well, until the plan is cancelled, completed or superseded.
 
 #### Changing and reading an experiment
 
@@ -731,7 +735,7 @@ change at runtime, each through an audited operation:
 | `SetVariants(weights:)` | `flags:ramp` | The first split (or any change for a mode). Refused for an experiment whose current epoch has exposures: its variant set is fixed. |
 | `SetWeights(weights:)` | `flags:ramp` | Changes an experiment's split, keeping its variant set: the weights name exactly the variants the split has (a weight may be 0). Exposed units keep their variant; the new weights apply to units not yet exposed. On a `sticky: false` experiment returning units are hashed again, so the Result warns and the epoch's sample ratio can't be tested after the change. |
 | `Stop(serve:)`, `Pause`, `Start` | as usual | Keep the exposure epoch, so a rule started again serves every exposed unit its variant. |
-| `Restart(fresh: false, weights: nil)` | `flags:write` | Paused or stopped → running. Without `fresh` it keeps the epoch (it is `Start`, and can un-stop an experiment). `fresh: true` starts a new epoch with a new salt: earlier exposures stop counting and every unit is hashed afresh; `weights:` (fresh only) gives the new epoch a new split, any of the flag's variants. The audit row carries `fresh` and the epoch. Refused: `fresh: true` for a flag that declares `bucketing:` (its salt is in code; remove the declaration in a pull request to re-roll), or on a store without the exposures migration; and a restart in the same epoch after a purge deleted units exposed under weights that have since changed, or under a higher percentage than the current one (they would come back on another variant, or outside the percentage; restart fresh, or ramp back up first). |
+| `Restart(fresh: false, weights: nil)` | `flags:write` | Paused or stopped → running. Without `fresh` it keeps the epoch (it is `Start`, and can un-stop an experiment). `fresh: true` starts a new epoch with a new salt: earlier exposures stop counting and every unit is hashed afresh; `weights:` (fresh only) gives the new epoch a new split, any of the flag's variants. The audit row carries `fresh` and the epoch. Refused: `fresh: true` for a flag that declares `bucketing:` (its salt is in code; remove the declaration in a pull request to re-roll), or on a store without the exposures migration; and a restart in the same epoch after a purge deleted units exposed under weights that have since changed, or under a higher percentage than the current one (they would come back on another variant, or outside the percentage; restart fresh, or ramp back up first); and, with `:plan_active`, `fresh: true` while a running or halted rollout plan targets the flag, or any restart while a halted one does ([Restarting a plan's target](#restarting-a-plans-target)). |
 | `SetDescription(description:)` | `flags:write` | What the experiment tests (2,000 characters; `nil` clears). Needs the experiment columns migration. |
 
 Every change of weights (SetVariants, SetWeights, Restore) or of the epoch
@@ -875,7 +879,9 @@ lock. Then:
   through `config.authorize`) takes the rule row's lock, which claims take
   first too, so they wait for it and none can deadlock with it. It checks
   that the rule hasn't changed since the source was read (an operation, a
-  fresh restart or a purge in between stops it: run it again), then inserts
+  fresh restart or a purge in between stops it: run it again) and that no
+  running or halted [rollout plan](#restarting-a-plans-target) targets the
+  flag (cancel it first; a dry run names it), then inserts
   each staged row unless the unit already has one (`INSERT … ON CONFLICT DO
   NOTHING`, one statement per batch), keeping its exposed_at as the row's
   exposed_at and first_exposed_at. It writes an audit row,
@@ -996,7 +1002,7 @@ leaves a draft a draft, so changes can be staged and started together.
 
 | Operation | Scope | Does |
 |-----------|-------|------|
-| `Start` | `flags:write` | Draft or paused → running, after checking everything the rule would serve. |
+| `Start` | `flags:write` | Draft or paused → running, after checking everything the rule would serve. Refused (`:plan_active`) while a halted rollout plan targets the flag ([Restarting a plan's target](#restarting-a-plans-target)). |
 | `Pause` | `flags:write` | Running → paused. A paused rule serves the code default and keeps its settings, so `Start` resumes it. |
 | `Stop(serve:)` | `flags:write` | → stopped, serving `serve:` to everyone (the winner, or the flag's `final:`) until the code drops the flag. |
 | `Ramp(bps:, value: nil)` | `flags:ramp` | Sets the percentage (0–10,000 basis points) and, for modes and experiments, the value it serves. At 10,000 it records `full_since`. |
@@ -1314,7 +1320,8 @@ restore.call(at: Time.utc(2026, 11, 20, 9), keys: %w[new_checkout cohort:staff],
   failure (`:partial_failure`) whose `value` still lists what was applied,
   what failed and why.
 - **Skipped**, with a note: ENV-pinned flags, flags whose
-  [static rule](#rules-in-code) has precedence `:over`, undeclared or
+  [static rule](#rules-in-code) has precedence `:over`, flags a running or
+  halted [rollout plan](#restarting-a-plans-target) targets, undeclared or
   tombstoned keys, flags with no audit history at T, and what the operations don't do
   (un-stop a rule, clear a percentage, change a rule's salt).
 - **`actor:`** names who ran it (the record, as for any operation). The
@@ -1331,6 +1338,252 @@ restore.call(at: Time.utc(2026, 11, 20, 9), keys: %w[new_checkout cohort:staff],
 
 By default Restore authorises as the system actor, so it is a console and
 rake tool, not an MCP tool or an admin button.
+
+## Rollout plans
+
+A plan ramps a target through stages on a schedule. Each stage bakes for a
+set time and must reach a minimum sample, and guards are watched on every
+tick. A template in `config/flags.rb` says how to ramp; a run (a row in
+`standard_flags_plan_runs`) ramps one target through it. A target is a
+flag's runtime rule, or an app record the gem never writes itself (a
+firmware rollout, say).
+
+```ruby
+# config/flags.rb
+StandardFlags.define do
+  plan :careful_ramp,
+       stages: [ 100, 1_000, 5_000, 10_000 ],          # 1% → 10% → 50% → 100%, in basis points
+       bake: 24.hours, min_sample: 200,
+       sample: ->(stage) { Checkout.sessions(since: stage.started_at) },
+       guards: [ { name: :error_rate, max_rate: 0.02, min_trials: 100,
+                   counts: ->(stage) { Checkout.error_counts(since: stage.started_at) } } ]
+
+  plan_target :firmware_rollout, find: ->(id) { FirmwareRollout.find_by(id: id) }
+  plan :device_canary, target: :firmware_rollout, stages: [ 10, 100, 1_000, 10_000 ], bake: 6.hours, min_sample: 50,
+                       guards: [ { name: :failures, max_rate: 0.05, min_trials: 20,
+                                   counts: ->(stage) { stage.target.record.install_counts(since: stage.started_at) } } ]
+end
+
+ops = StandardFlags::Operations
+ops::StartPlan.call(:careful_ramp, target: :new_checkout, actor: current_user, reason: "ship it")
+ops::StartPlan.call(:device_canary, target: { type: :firmware_rollout, key: rollout.id }, actor: current_user, reason: "1.4.2")
+```
+
+Run `bin/rails g standard_flags:migrations` (it adds only the plan runs
+migration to an app that has the others), migrate, and schedule the tick:
+
+```yaml
+# config/recurring.yml (SolidQueue)
+production:
+  standard_flags_plan_tick:
+    class: StandardFlags::PlanTickJob
+    schedule: every 5 minutes
+```
+
+To run one tick by hand: `bin/rails runner 'StandardFlags::Plans.tick!'`.
+
+Runs live in `config.plan_store`. Left nil, they go to the ActiveRecord
+store (`standard_flags_plan_runs`) when runtime rules live in the
+ActiveRecord store, and otherwise to an in-memory store per runtime store,
+which keeps runs for this process only. An app with its own
+`config.runtime_store` that declares plans should set `config.plan_store`
+to a store every process shares (`StandardFlags::Plans::ActiveRecordStore.new`,
+say). An app that declares no plan and sets no `plan_store` never touches a
+plan store: its operations, purges and restores work as they did before
+plans.
+
+### Templates
+
+- **`stages:`** must rise, from 1 to 10,000 basis points. Steps are capped
+  at 50% until the final jump, so a stage above 5,000 must be 10,000.
+- **`bake:`** is how long each stage runs (seconds or a Duration) before it
+  may advance.
+- **`min_sample:`** is the number of units the stage must reach before it
+  may advance. The count comes from `sample:` (called with the stage), or
+  else from the target's `population`. A flag has no population of its own,
+  so a plan with `min_sample:` on a flag needs `sample:`.
+- **`guards:`** are watched on every tick. Each is a Hash for a threshold
+  guard: `counts:` returns `{ trials:, events: }`, and the guard trips when
+  `events / trials` is above `max_rate:` once `min_trials:` trials are in;
+  with fewer it is thin. Any object with `name` and `check(stage)` that
+  returns a `StandardFlags::Plans::Verdict` (`:pass`, `:trip`, `:thin` or
+  `:srm`, with its counts) works too. Threshold guards are not sequential
+  tests: looked at on every tick they raise more false alarms than their
+  rate suggests, and their verdicts say so (`sequential: false`).
+- **`on_halt:`** chooses what a halt does: `:pause` or `:hold`, for every
+  cause or per cause (`{ harm:, thin:, srm: }`). By default a tripped
+  guard (harm) pauses, and a thin sample or a sample ratio mismatch holds.
+  A thin sample or a mismatch means the counts can't be trusted, not that
+  anyone is harmed, and reverting then would cause an outage over a
+  counting problem.
+- **`target:`** limits a template to `:flag` or one `plan_target`.
+
+A run keeps the template's `stages:`, `bake:` and `min_sample:` as they
+were when it started. Editing them changes new runs only, so a deploy can
+never reinterpret a running plan's stage (ramping it down, or skipping
+one). Guards, `sample:` and `on_halt:` are code, and are read from the
+current template on every tick.
+
+Guards and `sample:` are called with a `Stage`, which carries `started_at`,
+`bps`, `index`, `plan`, `run_id` and `target` (`target.record` is the app's
+record).
+
+### The tick
+
+`StandardFlags::Plans.tick!` (which PlanTickJob runs) takes a lease, so
+only one tick runs at a time across processes; a second tick returns
+`{ skipped: true }` at once. For each running plan:
+
+1. The target must still be on the run's stage. If a person paused, stopped
+   or ramped it outside the plan, the plan holds (cause `drift`, with what
+   it observed in the audit row) and alerts. **A plan never undoes a
+   person's change to its target.**
+2. Every guard is checked, whatever the stage's age. A trip halts the plan
+   at once for harm, and a mismatch for `srm`.
+3. Before the stage has baked, nothing else happens.
+4. If the sample is short of `min_sample:`, or a guard is thin or raised,
+   the stage waits. A stage still thin after twice its bake halts for
+   `thin` and alerts.
+5. Otherwise the plan advances to the next stage, or completes after the
+   last one.
+
+Each transition is an operation pinned to the revision the tick read, so a
+person's change made in between wins. A flag target's writes are pinned
+too: `Ramp` and `Start` expect the rule revision the plan operation's
+checks read, so a change landing between `AdvancePlan`'s drift check and
+its write (an emergency `Pause`, say) refuses it with `:target_drift`
+instead of being undone, and the tick then holds the plan for drift (or,
+if the change left the flag on its stage, tries again on the next tick).
+`StartPlan` and `ResumePlan` refuse the same way. **A halted plan never
+resumes by itself.**
+
+For a flag, drift is the rule's status and percentage, and a fallthrough
+value set to the rollout value (which serves the rollout to every unit,
+whatever the percentage). A plan does not watch the rest of the rule:
+variant weights (`SetWeights`), conditions and segments (`SetConditions`),
+cohorts and members, or a `Ramp` that changes only `value:`. Changing those
+mid-plan changes what the stage serves without holding it; a guard (or, for
+a `log_exposure` flag, the split check) is what notices.
+
+- **Heartbeat.** The tick records when it last looked at each run
+  (`last_checked_at`) and why it couldn't move it on (`last_error`: a plan
+  removed from the code, a record that is gone, a refused transition). It
+  writes these only when they change or are a few minutes old, and never
+  moves the run's revision. Each failure is also reported once per
+  process.
+- **Single-flight.** The lease is a row in `standard_flags_plan_leases`,
+  taken and given back by one statement each, so it works behind a
+  transaction-mode pooler such as PgBouncer, where a session advisory lock
+  wouldn't. It expires after 15 minutes. A tick that dies holding it blocks
+  the next ones for at most that long, and a tick that outlives it is
+  reported. Three skipped ticks in a row in one process are reported too.
+- **Authorisation.** The tick acts as `StandardFlags::Actor.system("plan_tick")`.
+  A custom `config.authorize` must let it use `"flags:ramp"` on `"plan:*"`
+  and on each target: the flag key, or `"<type>:<key>"`. A flag target also
+  needs `"flags:write"` on the flag, for `Start` and `Pause`. Otherwise
+  every transition fails as `unauthorized`, and is reported.
+
+### Targets
+
+A flag target ramps through `Ramp`, and `Start` if the rule isn't running.
+A pause goes through `Pause`, so a paused flag serves its code default.
+Each of these writes its own `standard_flags.flag.*` audit row, as the
+plan's actor. For "what it serves now", a flag target counts its
+percentage only while the rule is running: a paused rule serves nothing,
+whatever percentage it has stored; a running experiment with variant
+weights and no percentage splits every unit, so it counts as 10,000.
+StartPlan (and ResumePlan) refuse a rule whose fallthrough value is already
+the rollout value, because that rule serves it to everyone at every stage.
+
+An app record target must answer five questions:
+
+| Method | Answers |
+|--------|---------|
+| `current_bps` | the percentage it serves now, in basis points (also how drift is spotted) |
+| `apply_bps!(bps, actor:)` | serve `bps` from now on |
+| `halt!(actor:)` | stop the rollout reaching new units |
+| `salt` | what its units are bucketed with (kept in the audit trail) |
+| `population` | how many units the current stage has reached, or nil |
+
+The gem never writes the record itself. `apply_bps!` and `halt!` run inside
+the plan operation's transaction, so a refused step leaves the record as it
+was. The gem can't pin a record's revision the way it pins a flag rule's:
+if a person can change the record while a plan runs, lock it (or check it
+again) in `apply_bps!` and raise to refuse. What happens to units a rollout has already reached (rollback, say)
+stays with the app.
+
+### Operations
+
+| Operation | Does |
+|-----------|------|
+| `StartPlan.call(name, target:, stage: 0)` | Starts a plan: the target moves to the first stage (or to `stage:`) now. It never ramps a target down. It refuses while another plan is running on the target, and supersedes a halted one. |
+| `AdvancePlan.call(run_id)` | Moves to the next stage now, or completes the plan after the last stage. The tick calls it with its `evidence:`; a person can call it to skip the wait. |
+| `HaltPlan.call(run_id, action: :pause)` | Halts the plan. `:pause` halts the target; `:hold` leaves it serving what it serves. |
+| `ResumePlan.call(run_id)` | Resumes a halted plan at its stage, putting the target back on it if it was paused or has drifted. The stage's bake starts again. Refuses (`:target_drift`) a target serving more than the stage: a plan never ramps down. |
+| `CancelPlan.call(run_id)` | Ends a running or halted plan for good and leaves the target exactly as it is. The target is free for a new plan. |
+
+`AdvancePlan` refuses (`:target_drift`) a target that isn't on the run's
+stage.
+
+#### Restarting a plan's target
+
+A plan's evidence is its target's units, so `Start`, `Restart` and
+`Restore` on a flag a plan targets are refused (`:plan_active`, naming the
+plan and run) when they would change them or serve them unwatched:
+
+- **`fresh: true` while a running or halted plan targets the flag.** A new
+  salt would reshuffle who is in the rollout mid-plan, and a resumed plan
+  would carry on with different units. Cancel the plan (`CancelPlan`) first;
+  a new plan can then start on the new epoch.
+- **`Start`, or any restart, while a halted plan targets the flag.** A
+  halted plan checks no guards, so starting its flag, even in the same
+  epoch, would serve its rollout with nothing watching while the plan still
+  says it is halted. Resume the plan instead (`ResumePlan` restarts a paused
+  flag and checks its guards again), or cancel it first. A stopped flag can
+  only be restarted after the plan is cancelled. The plan's own steps pass
+  this check by the run they drive, whoever runs them.
+- **`Restore`** skips a flag a running or halted plan targets, with a note,
+  as it skips an ENV-pinned flag.
+
+A `Start` or same-epoch restart while a **running** plan targets the flag
+goes through: it keeps the units, and the tick still checks the target (a
+flag back on its stage is no drift; anything else holds the plan). Exposure
+purges spare a plan's target in the same way, so its ledger stays whole
+until the plan ends, and `flags:import_exposures APPLY=1` is refused on it
+(imported rows exposed during the stage would count as the plan's
+evidence; a dry run names the plan).
+
+`HaltPlan` handles a refused pause specially. If the target refuses the
+pause (a flag pinned by ENV, say), the plan still halts, as a hold, with
+the refusal in `halt_reason` and `evidence`, and it is always reported.
+
+All five take `actor:`, `reason:` and `expected_revision:` (the run's
+revision), authorise `"flags:ramp"` on `"plan:<name>"` and on the target,
+and return a StandardFlags::Result. Each writes one audit row
+(`standard_flags.plan.started`, `advanced`, `completed`, `halted`,
+`resumed` or `cancelled`) with the run's state before and after, the
+target and its salt. Rows written by the tick also carry the guard counts
+and the sample it acted on, never a unit key.
+
+A halt publishes `plan_halted.standard_flags`, which the Logger subscriber
+logs as a warning. Some halts are also reported as a
+`StandardFlags::Plans::Halted` through `config.error_reporter` /
+`Rails.error`, so they reach the error tracker: any halt no person asked
+for (harm, thin, srm or drift), and any refused pause.
+
+Once `config/flags.rb` declares a plan, `StandardFlags::HealthCheck`'s row
+also warns for:
+- halted plans;
+- running plans the tick can't move on;
+- running plans nothing has ticked for 30 minutes (is the job scheduled?).
+
+Apps without plans never read the table. For a row of its own (another
+name, `warn_as: :fail`, a different `stale_after:`), register
+`StandardFlags::PlanHealthCheck` with standard_health.
+
+On the in-memory stores (specs, apps without a database), a flag's rule
+and the plan run live in separate stores, so they don't roll back
+together. On Postgres a plan step is one transaction.
 
 ## Operator tools (MCP)
 
@@ -1360,6 +1613,8 @@ end
 | `experiment_status` | `flags:read` | An experiment (or `log_exposure:` flag): its rule, epoch, weights and weight history, description, exposure counts in the current epoch and its sample ratio status. Counts go through `config.count_filter`. `detail: true` adds `srm_detail` (what `experiment_srm` returns) from the same reads. |
 | `experiment_srm` | `flags:read` | The sample ratio check per period of an epoch's weight history (`epoch:` optional): counts, weights, status, and χ², p and expected counts unless a cell is suppressed. |
 | `set_weights`, `restart` | `flags:ramp`, `flags:write` | Run SetWeights and Restart (`fresh:`, `weights:`). |
+| `list_plans` | `flags:read` (per plan, `plan:<name>`) | Plan templates and their runs (`status`, `limit`): target, stage, halt reason and revision. |
+| `start_plan`, `advance_plan`, `halt_plan`, `resume_plan`, `cancel_plan` | `flags:ramp` | Run the plan operations; `start_plan` takes `target_type` (default `flag`) and `target_key`. |
 
 - **Reads** ask `config.authorize` for `"flags:read"`; `list_flags` and
   `list_cohorts` list only what the actor may read, and so do the
@@ -2646,7 +2901,7 @@ checks therefore agree on what breaks a shipped build.
 | `bin/rails flags:set` / `ramp` / `start` / `pause` / `stop` / `members:add` / `members:remove` / `purge` | Break-glass changes through the audited operations ([Rake tasks for break-glass changes](#rake-tasks-for-break-glass-changes)). |
 | `bin/rails flags:restore AT=` | Rules and memberships as they were at `AT`, from the audit log; a dry run unless `APPLY=1` ([Restore](#restore)). |
 | `bin/rails flags:exposures:reconcile [KEYS=a,b]` | Rebuilds each rule's `exposure_counts` from the exposure ledger and prints the rules that had drifted ([Experiments and exposures](#experiments-and-exposures)). |
-| `bin/rails flags:exposures:purge` | Deletes stopped rules' exposures past `config.exposure_retention`; never a running or paused rule's. |
+| `bin/rails flags:exposures:purge` | Deletes stopped rules' exposures past `config.exposure_retention`; never a running or paused rule's, nor one a running or halted plan targets. |
 | `bin/rails flags:import_exposures SOURCE= [SINCE=] [DRY_RUN=1 \| APPLY=1 REASON=] [BATCH=]` | Copies an existing exposure ledger (`config.exposure_source`) into its flag's current epoch and prints a verification report; a read-only dry run unless `APPLY=1` (audited), exits 1 unless verified ([Importing an experiment](#importing-an-experiment)). |
 | `bin/rails flags:refs` | Scans `config.refs_paths` (default `app lib config`) for `on?(:k`, `off?(:k`, `mode(:k`, `variant(:k`, `evaluate(:k`, `requires_flag :k` and string keys. Exits non-zero for undeclared or tombstoned keys; warns for declared flags nothing reads. Run it in CI. |
 | `bin/rails standard_flags:manifest` | Writes `config/flags.manifest.json` (version 2): audiences, and per flag its wire names per audience, kind, type, values, defaults, `min_client` and lifecycle; tombstones with their deprecated wires. Deterministic. Commit it ([The manifest](#the-manifest-version-2)). |

@@ -77,6 +77,10 @@ lib/standard_flags/
 ├── tooling.rb + tooling/           # list / stale / refs / typescript / show / changes; tooling/manifest.rb
 │                                   #   (v2 writer, v1+v2 reader), manifest_check.rb, kotlin.rb
 ├── notifiers/                      # Logger, Sentry, Metrics subscribers
+├── plans.rb + plans/               # Rollout plans: templates, guards, runs, targets, stores, the tick
+├── operations/plans.rb             # StartPlan / AdvancePlan / HaltPlan / ResumePlan / CancelPlan
+├── plan_tick_job.rb                # The tick, for the app's scheduler (autoloaded)
+├── plan_health_check.rb            # Opt-in standard_health row for halted plans
 └── engine.rb                       # Executor hook, registry loading, subscribers, rake tasks
 lib/tasks/standard_flags.rake
 lib/generators/standard_flags/install/    # install, migrations, admin (controller, routes, Inertia pages)

@@ -56,6 +56,11 @@ module StandardFlags
     # pass a StandardFlags::Runtime::MemoryStore (or any Store) to run
     # without a database.
     attr_accessor :runtime_store
+    # Where rollout plan runs are kept. nil means the ActiveRecord store
+    # (standard_flags_plan_runs, from the migrations generator) when runtime
+    # rules live in the ActiveRecord store, else a Plans::MemoryStore per
+    # runtime store. Set it when a custom runtime_store is used with plans.
+    attr_accessor :plan_store
     # `call(error, context)` replaces Rails.error for every report the gem
     # makes (rejected and forbidden pins, unknown flags, evaluation errors,
     # invalid runtime rules, runtime store failures). nil uses Rails.error;
@@ -171,6 +176,7 @@ module StandardFlags
       @runtime_rules = false
       @refresh_interval = 5
       @runtime_store = nil
+      @plan_store = nil
       @segment_resolver = nil
       @error_reporter = nil
       @authorize = DEFAULT_AUTHORIZE

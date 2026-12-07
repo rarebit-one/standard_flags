@@ -90,7 +90,8 @@ namespace :flags do
       StandardFlags::Exposures::Import.call(source, since: since.empty? ? nil : since, apply: ENV["APPLY"] == "1",
                                                     batch_size: batch.empty? ? StandardFlags::Exposures::Import::BATCH : Integer(batch, 10),
                                                     actor: StandardFlags::Actor.system("rake"), reason: ENV["REASON"])
-    rescue ArgumentError, StandardFlags::Runtime::StoreError, StandardFlags::Exposures::Import::Changed => e
+    rescue ArgumentError, StandardFlags::Runtime::StoreError, StandardFlags::Exposures::Import::Changed,
+           StandardFlags::Exposures::Import::PlanActive => e
       abort "flags:import_exposures: #{e.message}"
     end
     puts report.render

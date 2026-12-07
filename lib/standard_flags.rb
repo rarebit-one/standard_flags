@@ -46,18 +46,22 @@ require "standard_flags/subscribers"
 require "standard_flags/diagnostics"
 require "standard_flags/audit_trail"
 require "standard_flags/operations"
+require "standard_flags/plans"
 require "standard_flags/mcp"
 require "standard_flags/tooling"
 require "standard_flags/health_contribution"
 require "standard_flags/engine" if defined?(::Rails::Engine)
 
 module StandardFlags
-  # Loaded on first reference: they need actionpack, activejob (Job and
-  # PurgeJob) and standard_health respectively, which the host brings.
+  # Loaded on first reference: they need actionpack, activejob (Job,
+  # PurgeJob and PlanTickJob) and standard_health (HealthCheck and
+  # PlanHealthCheck), which the host brings.
   autoload :Controller, "standard_flags/controller"
   autoload :Job, "standard_flags/job"
   autoload :PurgeJob, "standard_flags/purge_job"
+  autoload :PlanTickJob, "standard_flags/plan_tick_job"
   autoload :HealthCheck, "standard_flags/health_check"
+  autoload :PlanHealthCheck, "standard_flags/plan_health_check"
   # The OFREP controller mixin (actionpack); StandardFlags::OFREP itself is
   # plain Ruby.
   autoload :OFREP, "standard_flags/ofrep"

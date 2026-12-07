@@ -78,6 +78,7 @@ module StandardFlags
       def perform
         attributes = rule_attributes
         fixed_variant_set!(attributes)
+        Plans.halted_guard!(@key, @rule, "a restore", registry: registry) if attributes[:status] == "running" && !@rule.running?
         members = restore_members(@rule) { validate.unit!(definition, registry, "members") }
         save!(attributes)
         validate.conditions_size!(@rule.conditions, config)

@@ -76,8 +76,8 @@ RSpec.describe StandardFlags::MCP::Gated do
     it "drops gated tools whose flags are off and keeps the rest" do
       tools = [ gated, open, *StandardFlags::MCP.tools ]
       expect(StandardFlags::MCP.visible(tools, actor: operator).map(&:name).first(2)).to eq(%w[summarise_thread list_flags])
-      expect(StandardFlags::MCP.visible(tools, actor: operator).size).to eq(17)
-      with_flag(:summaries, true) { expect(StandardFlags::MCP.visible(tools, actor: operator).size).to eq(18) }
+      expect(StandardFlags::MCP.visible(tools, actor: operator).size).to eq(23)
+      with_flag(:summaries, true) { expect(StandardFlags::MCP.visible(tools, actor: operator).size).to eq(24) }
     end
 
     it "evaluates every gate for context: and client: when given" do

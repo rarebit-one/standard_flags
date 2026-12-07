@@ -30,6 +30,12 @@ module StandardFlags
     #    transaction. Claims on the flag wait for that step only, not for the
     #    source. Anything raised rolls it back.
     #
+    # Applying is refused (PlanActive) while a running or halted rollout
+    # plan targets the flag: imported rows keep their exposed_at as
+    # first_exposed_at, so rows exposed during the plan's stage would land
+    # in its evidence. Cancel the plan (CancelPlan) first. A dry run reports
+    # the plan (`plan`) and writes nothing.
+    #
     # So importing again inserts nothing, and a delta import (`since:`)
     # only adds what is new. Rows a retention purge deleted (exposed before
     # the epoch's latest purge mark) are never brought back: they are
@@ -75,6 +81,9 @@ module StandardFlags
       # reading the source and taking the rule's lock to apply it.
       class Changed < StandardFlags::Error; end
 
+      # A running or halted rollout plan targets the flag.
+      class PlanActive < StandardFlags::Error; end
+
       # A named source (config.exposure_source). @api private
       Source = Data.define(:name, :key, :columns, :rows) do
         def self.build(name:, key:, columns:, rows:)
@@ -97,7 +106,7 @@ module StandardFlags
       Report = Data.define(
         :key, :source, :epoch, :dry_run, :since, :read, :inserted, :present, :conflicting, :duplicates, :rejected,
         :source_counts, :ledger_counts, :source_digest, :ledger_digest, :ledger_rows, :ledger_only, :checked, :mismatches,
-        :before_history, :listed, :unchecked
+        :before_history, :listed, :unchecked, :plan
       ) do
         def verified?
           source_digest == ledger_digest && rejected.zero?
@@ -234,6 +243,7 @@ module StandardFlags
       def copy
         Runtime.store.import_exposures(rule_id: @rule.id, epoch: @rule.exposure_epoch, unit: @definition.unit, dry_run: !@apply) do |import|
           unchanged!(import.state) if @apply
+          plan!
           @staged.values.each_slice(@batch_size) { |rows| record(rows, import.insert(rows)) }
           @ledger_rows = import.count(after: @since)
           audit(import) if @apply
@@ -245,6 +255,17 @@ module StandardFlags
         return if state == [ @rule.exposure_epoch, @rule.lock_version, Array(@rule.weight_history) ]
 
         raise Changed, ":#{@source.key} changed while the source was read (an operation, a fresh restart or a purge); run the import again"
+      end
+
+      # Read under the rule's lock when applying, which a plan's own steps
+      # take too.
+      def plan!
+        run = Plans.active_flag_run(@source.key, registry: @registry)
+        @plan = "plan :#{run.plan} (run #{run.id}) is #{run.status} on #{run.target_label}" if run
+        return unless @plan && @apply
+
+        raise PlanActive, "#{@plan}; imported rows exposed during its stage would count as its evidence, so cancel the " \
+                          "plan (CancelPlan) first"
       end
 
       def record(rows, stored)
@@ -393,7 +414,8 @@ module StandardFlags
           source_counts: @source_counts.sort.to_h, ledger_counts: @ledger_counts.sort.to_h,
           source_digest: digest(@source_lines), ledger_digest: digest(@ledger_lines), ledger_rows: @ledger_rows,
           ledger_only: @ledger_rows - @matched, checked: @checked, mismatches: @mismatches, before_history: @before_history,
-          listed: @listed.sort_by { |entry| [ entry.reason.to_s, entry.exposed_at || Time.at(0) ] }, unchecked: @unchecked
+          listed: @listed.sort_by { |entry| [ entry.reason.to_s, entry.exposed_at || Time.at(0) ] }, unchecked: @unchecked,
+          plan: @plan
         )
       end
 
@@ -416,6 +438,7 @@ module StandardFlags
             "sha256 ledger: #{report.ledger_digest}",
             report.verified? ? "verified: the ledger #{report.dry_run ? 'would hold' : 'holds'} exactly the source's rows" : "NOT verified: #{problems(report, hidden).join('; ')}",
             assignment(report, hidden),
+            ("#{report.plan}; applying is refused until it is cancelled (CancelPlan)" if report.plan),
             *(hidden ? listings_hidden(report) : report.listed.map { |entry| listing(entry) })
           ].compact.join("\n")
         end

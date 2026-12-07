@@ -174,7 +174,8 @@ module StandardFlags
       tool_name "restart"
       description "Restart a paused or stopped experiment. Without fresh it keeps the exposure epoch, so exposed units get " \
                   "their variant again; fresh: true starts a new epoch with a new salt, hashing every unit afresh, and may " \
-                  "set a new split (weights). A flag that declares bucketing: can't restart fresh."
+                  "set a new split (weights). A flag that declares bucketing: can't restart fresh, nor can a flag a running or " \
+                  "halted rollout plan targets; under a halted plan no restart goes through (resume or cancel the plan)."
       operation Operations::Restart
       arguments({ fresh: { type: "boolean", description: "Start a new exposure epoch and salt (default false)" },
                   weights: { type: "object", description: "With fresh: the new epoch's { variant => basis points }" } })

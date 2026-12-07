@@ -155,7 +155,8 @@ RSpec.describe StandardFlags::Generators::MigrationsGenerator, type: :generator 
       content = File.read(first_seen_migrations.first)
       expect(Dir[File.join(destination_root, "db/migrate/*.rb")].sort.map { |path| File.basename(path).sub(/\A\d+_/, "") })
         .to eq(%w[create_standard_flags_tables.rb create_standard_flags_compat_stats.rb create_standard_flags_exposures.rb
-                  add_standard_flags_exposure_first_seen.rb add_standard_flags_experiment_columns.rb])
+                  add_standard_flags_exposure_first_seen.rb add_standard_flags_experiment_columns.rb
+                  create_standard_flags_plan_runs.rb])
       expect(content).to include("disable_ddl_transaction!", "add_column :standard_flags_exposures, :first_exposed_at, :datetime",
                                  "algorithm: :concurrently")
     end
@@ -205,6 +206,32 @@ RSpec.describe StandardFlags::Generators::MigrationsGenerator, type: :generator 
       content = File.read(exposure_migrations.first)
       expect(content).to include("create_table :standard_flags_exposures, id: :uuid do |t|")
       expect(content).to include("type: :uuid, null: false")
+    end
+  end
+
+  describe "the plan runs migration" do
+    def plan_migrations
+      Dir[File.join(destination_root, "db/migrate/*_create_standard_flags_plan_runs.rb")]
+    end
+
+    it "is written last, creating the runs table with its active-target index, and the tick lease" do
+      quietly { described_class.start([], destination_root: destination_root) }
+      compat = Dir[File.join(destination_root, "db/migrate/*_create_standard_flags_compat_stats.rb")].first
+      expect([ plan_migrations.size, File.basename(plan_migrations.first) > File.basename(compat) ]).to eq([ 1, true ])
+      content = File.read(plan_migrations.first)
+      expect(content).to include("class CreateStandardFlagsPlanRuns < ActiveRecord::Migration[#{ActiveRecord::VERSION::MAJOR}.#{ActiveRecord::VERSION::MINOR}]")
+      expect(content.scan(/create_table :(\w+)/).flatten).to eq(%w[standard_flags_plan_runs standard_flags_plan_leases])
+      expect(content).to include(%(t.index %i[target_type target_key], unique: true, where: "status IN ('running', 'halted')"))
+      expect(content).not_to include("id: :uuid")
+    end
+
+    it "is the only one added for an app that already has the others, and uses UUID keys when the app does" do
+      allow(described_class).to receive(:table_present?) { |table| table != "standard_flags_plan_runs" }
+      allow(described_class).to receive(:column_present?).and_return(true)
+      with_primary_key_type(:uuid) { quietly { described_class.start([], destination_root: destination_root) } }
+      expect(Dir[File.join(destination_root, "db/migrate/*.rb")]).to eq(plan_migrations)
+      expect(plan_migrations.size).to eq(1)
+      expect(File.read(plan_migrations.first)).to include("create_table :standard_flags_plan_runs, id: :uuid do |t|")
     end
   end
 

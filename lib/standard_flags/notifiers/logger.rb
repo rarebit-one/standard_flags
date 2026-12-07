@@ -50,6 +50,8 @@ module StandardFlags
         when "exposures_reconciled" then [ :info, "reconciled exposure counts (#{payload[:rules]} rules corrected)" ]
         when "exposures_purged"
           [ :info, "purged #{payload[:deleted]} exposures past config.exposure_retention (#{payload[:rules]} rules)" ]
+        when "plan_halted"
+          [ :warn, "plan :#{payload[:plan]} on #{payload[:target]} halted (#{payload[:action]}, #{payload[:cause]}): #{payload[:reason]}" ]
         when "targeting_key_missing"
           [ :debug, "runtime rule for :#{payload[:key]} needs a :#{payload[:unit]} key and the context has none" ]
         end

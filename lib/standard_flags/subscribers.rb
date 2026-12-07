@@ -25,6 +25,9 @@ module StandardFlags
   #                                          value, epoch; never the unit key)
   # * exposures_reconciled.standard_flags  — flags:exposures:reconcile ran
   # * exposures_purged.standard_flags      — exposures past retention purged
+  # * plan_halted.standard_flags           — a rollout plan halted (plan,
+  #                                          target, action, cause, reason)
+  # * plan_tick.standard_flags             — a plan tick ran or was skipped
   #
   # @api private
   class Subscribers

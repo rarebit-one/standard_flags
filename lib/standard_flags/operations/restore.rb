@@ -37,7 +37,8 @@ module StandardFlags
     # wasn't.
     #
     # Skipped, with a note: ENV-pinned flags, flags whose static rule takes
-    # precedence, undeclared or tombstoned keys,
+    # precedence, flags a running or halted rollout plan targets,
+    # undeclared or tombstoned keys,
     # flags with no audit history at T, and changes the operations don't
     # make (un-stopping a rule, clearing a percentage, changing a rule's
     # salt).
@@ -188,7 +189,17 @@ module StandardFlags
         return "static rule in code (precedence :over); skipped" if registry.static_rule(key)&.over?
 
         pin = EnvPin.scan(definition, StandardFlags.config.env_source).pin
-        "pinned by #{pin.var}; skipped" if pin
+        return "pinned by #{pin.var}; skipped" if pin
+
+        run = plan_runs[key]
+        "plan :#{run.plan} (run #{run.id}) is #{run.status} on it; skipped (cancel the plan first)" if run
+      end
+
+      # The running and halted plan runs on flags, by key. A plan's target
+      # changes only through the plan (or a person, which a running plan
+      # holds on); a restore would undo it behind the plan's back.
+      def plan_runs
+        @plan_runs ||= Plans.active_flag_runs(registry: registry).to_h { |run| [ run.target_key.to_sym, run ] }
       end
 
       # -- the rule -----------------------------------------------------------

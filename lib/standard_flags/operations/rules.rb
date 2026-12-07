@@ -1,7 +1,8 @@
 module StandardFlags
   module Operations
     # Draft or paused → running, after checking everything the rule would
-    # serve (Base checks every running rule after the change).
+    # serve (Base checks every running rule after the change). Refused
+    # while a halted rollout plan targets the flag (Plans.halted_guard!).
     class Start < Base
       arguments
 
@@ -18,6 +19,7 @@ module StandardFlags
           raise Failure.new(:invalid, ":#{@key} is #{@rule.status}; only a draft or paused rule can start")
         end
 
+        Plans.halted_guard!(@key, @rule, "a start", registry: registry)
         save!(status: "running")
         nil
       end

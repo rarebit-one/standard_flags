@@ -81,6 +81,7 @@ module StandardFlags
         fresh = arg(:fresh)
         raise Failure.new(:invalid, "fresh must be true or false") unless [ true, false, nil ].include?(fresh)
 
+        plan_guard!(fresh)
         attributes = { status: "running" }
         if fresh
           fresh_epoch!(attributes)
@@ -106,6 +107,20 @@ module StandardFlags
         weights = validate.weights!(definition, arg(:weights))
         validate.v1_split!(definition, @rule.hash_version, @rule.percentage_bps, weights)
         attributes[:variant_weights] = weights
+      end
+
+      # A plan's evidence is its target's units, so a fresh restart (a new
+      # salt) under a running or halted plan would carry the plan on with
+      # different units. A restart in the same epoch is Start, so it gets
+      # Start's halted-plan guard (Plans.halted_guard!).
+      def plan_guard!(fresh)
+        return Plans.halted_guard!(@key, @rule, "a restart", registry: registry) unless fresh
+
+        run = Plans.active_flag_run(@key, registry: registry)
+        return unless run
+
+        raise Failure.new(:plan_active, "plan :#{run.plan} (run #{run.id}) is #{run.status} on #{run.target_label}; a fresh " \
+                                        "restart would re-salt its units mid-plan, so cancel the plan (CancelPlan) first")
       end
 
       # Units whose exposures a purge deleted are hashed again when the rule
