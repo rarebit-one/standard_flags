@@ -24,8 +24,8 @@ RSpec.describe StandardFlags::Plans::Template do
   it "declares a plan in config/flags.rb" do
     template = declare(stages: [ 100, 1_000, 5_000, 10_000 ], bake: 24 * 3_600, min_sample: 200, description: "the usual")
     expect(template.summary).to eq(name: :ramp, stages: [ 100, 1_000, 5_000, 10_000 ], bake: 86_400.0, min_sample: 200,
-                                   guards: [], on_halt: { harm: :pause, thin: :hold, srm: :hold }, target: nil,
-                                   description: "the usual")
+                                   guards: [], sequential: {}, srm: true, on_halt: { harm: :pause, thin: :hold, srm: :hold },
+                                   target: nil, description: "the usual")
     expect(template).to be_frozen
     expect(template.final_stage?(3)).to be(true)
   end
@@ -70,23 +70,31 @@ RSpec.describe StandardFlags::Plans::Template do
       refused(stages: [ 100 ], bake: 60, on_halt: { flood: :pause })
       refused(stages: [ 100 ], bake: 60, on_halt: { harm: :stop })
       refused(stages: [ 100 ], bake: 60, on_halt: 3)
+      refused(stages: [ 100 ], bake: 60, srm: "yes")
     end
   end
 
   describe "guards:" do
     let(:counts) { ->(_stage) { { trials: 10, events: 1 } } }
 
-    it "takes threshold Hashes and any object with name and check" do
+    it "builds each kind of guard from its Hash, and takes any object with name and check" do
       custom = Struct.new(:name) { def check(_stage) = StandardFlags::Plans::Verdict.new(guard: name, status: :pass) }.new(:custom)
-      template = declare(stages: [ 100 ], bake: 60, guards: [ { name: :errors, max_rate: 0.1, counts: counts }, custom ])
-      expect(template.guards.map(&:name)).to eq(%i[errors custom])
-      expect(template.guards.first).to be_a(StandardFlags::Plans::ThresholdGuard).and(have_attributes(min_trials: 1, max_rate: 0.1))
+      guards = [ { name: :errors, max_rate: 0.1, counts: counts }, { name: :plain, test: :threshold, max_rate: 0.1, counts: counts },
+                 { name: :versus, max_increase: 0.01, counts: counts }, { name: :latency, value: ->(_stage) { 0.2 }, max: 0.5 }, custom ]
+      template = declare(stages: [ 100 ], bake: 60, guards: guards)
+      expect(template.guards.map(&:class)).to eq([ StandardFlags::Plans::SequentialGuard, StandardFlags::Plans::ThresholdGuard,
+                                                   StandardFlags::Plans::TwoArmGuard, StandardFlags::Plans::ThresholdGuard, custom.class ])
+      expect(template.summary[:sequential]).to eq(errors: true, plain: false, versus: true, latency: false, custom: false)
     end
 
     it "refuses bad ones" do
       ok = { name: :errors, max_rate: 0.1, counts: counts }
       bad = [ [ :errors ], [ ok.merge(max_rate: 1) ], [ ok.merge(counts: 3) ], [ ok.merge(min_trials: 0) ],
-              [ ok.merge(name: "") ], [ ok.merge(colour: 1) ], [ ok, ok ] ]
+              [ ok.merge(name: "") ], [ ok.merge(colour: 1) ], [ ok, ok ], [ ok.merge(test: :bayes) ], [ ok.merge(alpha: 1) ],
+              [ ok.merge(max_rate: 0) ], [ ok.merge(prior_strength: 0) ], [ { name: :v, max_increase: 1, counts: counts } ],
+              [ { name: :v, max_increase: 0, counts: counts, prior_scale: 0 } ], [ { name: :l, value: 3, max: 1 } ],
+              [ { name: :l, value: ->(_s) { 1 }, max: "1" } ], [ { name: :l, value: ->(_s) { 1 }, max: 1, max_rate: 0.1 } ],
+              [ { name: :l, value: ->(_s) { 1 }, max: 1, test: :sequential } ], [ { name: :v, max_increase: 0, counts: counts, min_events: -1 } ] ]
       expect(bad.map { |guards| refusal(stages: [ 100 ], bake: 60, guards: guards) }).to all(start_with("plan :ramp "))
     end
   end

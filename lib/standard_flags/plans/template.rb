@@ -18,12 +18,18 @@ module StandardFlags
     #   advance, from `sample:` (called with the Stage) or else the target's
     #   `population`. A stage still short of it after twice its bake halts
     #   (holds) and alerts.
-    # * `guards:` — Hashes for ThresholdGuard, or objects with `name` and
-    #   `check(stage)` returning a Verdict.
+    # * `guards:` — watched on every tick. Hashes build the gem's guards
+    #   (see GuardBuilder): a sequential test of a rate against a ceiling
+    #   (`counts:`, `max_rate:`), a sequential test against a comparison arm
+    #   (`counts:` per arm, `max_increase:`), or a threshold, not sequential,
+    #   for other metrics (`value:`, `max:`). Any object with `name` and
+    #   `check(stage)` returning a Verdict works too.
     # * `on_halt:` — :pause (the target serves its code default, or the app
     #   record's `halt!`) or :hold (it stays where it is), for every cause, or
     #   per cause: `{ harm:, thin:, srm: }`. By default harm pauses, and a
     #   thin sample or a split mismatch holds: counting trouble isn't harm.
+    # * `srm:` — false turns off the split check the tick adds for a flag
+    #   that logs exposures (SplitCheck). On by default.
     # * `target:` — :flag or a declared `plan_target`; nil (the default)
     #   accepts either.
     #
@@ -32,9 +38,9 @@ module StandardFlags
       CAUSES = %i[harm thin srm].freeze
       ACTIONS = %i[pause hold].freeze
       DEFAULT_ON_HALT = { harm: :pause, thin: :hold, srm: :hold }.freeze
-      ATTRIBUTES = %i[stages bake min_sample sample guards on_halt target description].freeze
+      ATTRIBUTES = %i[stages bake min_sample sample guards on_halt target description srm].freeze
 
-      attr_reader :name, :stages, :bake, :min_sample, :sample, :guards, :on_halt, :target, :description
+      attr_reader :name, :stages, :bake, :min_sample, :sample, :guards, :on_halt, :target, :description, :srm
 
       def self.declare(name, attributes, plan_targets: {})
         new(name, attributes, plan_targets: plan_targets)
@@ -55,6 +61,8 @@ module StandardFlags
         @on_halt = on_halt!(attributes[:on_halt])
         @target = target!(attributes[:target], plan_targets)
         @description = attributes[:description]&.to_s
+        @srm = attributes.fetch(:srm, true)
+        fail!("srm: must be true or false") unless [ true, false ].include?(@srm)
         freeze
       end
 
@@ -69,10 +77,16 @@ module StandardFlags
 
       def summary
         { name: name, stages: stages, bake: bake, min_sample: min_sample, guards: guards.map(&:name),
-          on_halt: on_halt, target: target, description: description }
+          sequential: guards.to_h { |guard| [ guard.name, sequential?(guard) ] }, srm: srm, on_halt: on_halt,
+          target: target, description: description }
       end
 
       private
+
+      # Whether a guard says it is sequential (threshold guards don't).
+      def sequential?(guard)
+        guard.is_a?(SequentialGuard) || guard.is_a?(TwoArmGuard) || (guard.respond_to?(:sequential?) && guard.sequential?)
+      end
 
       def fail!(message)
         raise DefinitionError, "plan :#{@name} #{message}"
@@ -117,7 +131,7 @@ module StandardFlags
         list = Array(value).map do |guard|
           if guard.is_a?(Hash)
             begin
-              ThresholdGuard.new(**guard.transform_keys(&:to_sym))
+              GuardBuilder.build(guard)
             rescue ArgumentError => e
               fail!("guard #{guard[:name].inspect}: #{e.message}")
             rescue DefinitionError => e
@@ -126,7 +140,7 @@ module StandardFlags
           elsif guard.respond_to?(:check) && guard.respond_to?(:name)
             guard
           else
-            fail!("guards: each must be a Hash (a threshold guard) or respond to name and check(stage)")
+            fail!("guards: each must be a Hash (see GuardBuilder) or respond to name and check(stage)")
           end
         end
         names = list.map { |guard| guard.name.to_sym }

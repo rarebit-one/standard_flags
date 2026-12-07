@@ -1,8 +1,10 @@
+require "standard_flags/plans/sequential"
 require "standard_flags/plans/guards"
 require "standard_flags/plans/template"
 require "standard_flags/plans/run"
 require "standard_flags/plans/targets"
 require "standard_flags/plans/store"
+require "standard_flags/plans/split_check"
 require "standard_flags/plans/tick"
 
 module StandardFlags

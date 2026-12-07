@@ -1,0 +1,387 @@
+{
+  "description": "Sequential guard statistics: inputs, the log of the mixture likelihood ratio (e-value), and the decision at alpha. Generated from the implementation, then pinned: these catch a change in behaviour, not an error in the mathematics (the numerical-integration specs check that). A change here is a change to every plan's halting behaviour.",
+  "cases": [
+    {
+      "test": "one_sample",
+      "events": 0,
+      "trials": 10,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": -0.191142,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 2,
+      "trials": 10,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 0.480728,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 12,
+      "trials": 100,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 2.333027,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 9,
+      "trials": 100,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 0.912876,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 30,
+      "trials": 300,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 4.728137,
+      "decision": "trip"
+    },
+    {
+      "test": "one_sample",
+      "events": 24,
+      "trials": 300,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 1.781438,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 45,
+      "trials": 400,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 9.997565,
+      "decision": "trip"
+    },
+    {
+      "test": "one_sample",
+      "events": 60,
+      "trials": 1000,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 0.322886,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 130,
+      "trials": 2000,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 3.305312,
+      "decision": "trip"
+    },
+    {
+      "test": "one_sample",
+      "events": 1,
+      "trials": 1,
+      "p0": 0.05,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 0.325211,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 3,
+      "trials": 200,
+      "p0": 0.001,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 4.007243,
+      "decision": "trip"
+    },
+    {
+      "test": "one_sample",
+      "events": 1,
+      "trials": 1000,
+      "p0": 0.001,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": -0.865662,
+      "decision": "pass"
+    },
+    {
+      "test": "one_sample",
+      "events": 8,
+      "trials": 2000,
+      "p0": 0.001,
+      "strength": 100,
+      "alpha": 0.05,
+      "log_e_value": 3.998935,
+      "decision": "trip"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 1000,
+        "events": 60
+      },
+      "control": {
+        "trials": 1000,
+        "events": 50
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 0.071856,
+      "decision": "pass"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 1000,
+        "events": 80
+      },
+      "control": {
+        "trials": 1000,
+        "events": 50
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 2.787721,
+      "decision": "pass"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 500,
+        "events": 40
+      },
+      "control": {
+        "trials": 500,
+        "events": 25
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 1.279083,
+      "decision": "pass"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 2000,
+        "events": 130
+      },
+      "control": {
+        "trials": 2000,
+        "events": 100
+      },
+      "margin": 0.01,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": -0.47028,
+      "decision": "pass"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 100,
+        "events": 0
+      },
+      "control": {
+        "trials": 100,
+        "events": 0
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": -0.810693,
+      "decision": "pass"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 3000,
+        "events": 150
+      },
+      "control": {
+        "trials": 3000,
+        "events": 180
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": -2.206383,
+      "decision": "pass"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 1000,
+        "events": 100
+      },
+      "control": {
+        "trials": 1000,
+        "events": 50
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 6.703554,
+      "decision": "trip"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 2000,
+        "events": 160
+      },
+      "control": {
+        "trials": 2000,
+        "events": 100
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 6.107858,
+      "decision": "trip"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 2000,
+        "events": 200
+      },
+      "control": {
+        "trials": 2000,
+        "events": 100
+      },
+      "margin": 0.02,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 5.302677,
+      "decision": "trip"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 3000,
+        "events": 300
+      },
+      "control": {
+        "trials": 3000,
+        "events": 150
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 23.785645,
+      "decision": "trip"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 1000,
+        "events": 120
+      },
+      "control": {
+        "trials": 100,
+        "events": 3
+      },
+      "margin": 0,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 1.448093,
+      "decision": "pass"
+    },
+    {
+      "test": "two_arm",
+      "treatment": {
+        "trials": 100,
+        "events": 15
+      },
+      "control": {
+        "trials": 1000,
+        "events": 40
+      },
+      "margin": 0.01,
+      "scale": 0.02,
+      "alpha": 0.05,
+      "log_e_value": 1.322824,
+      "decision": "pass"
+    },
+    {
+      "test": "split",
+      "hits": 100,
+      "misses": 900,
+      "q0": 0.1,
+      "strength": 100,
+      "alpha": 0.001,
+      "log_e_value": -1.206605,
+      "decision": "pass"
+    },
+    {
+      "test": "split",
+      "hits": 60,
+      "misses": 940,
+      "q0": 0.1,
+      "strength": 100,
+      "alpha": 0.001,
+      "log_e_value": 8.158466,
+      "decision": "srm"
+    },
+    {
+      "test": "split",
+      "hits": 0,
+      "misses": 300,
+      "q0": 0.16666666666666666,
+      "strength": 100,
+      "alpha": 0.001,
+      "log_e_value": 30.400467,
+      "decision": "srm"
+    },
+    {
+      "test": "split",
+      "hits": 50,
+      "misses": 250,
+      "q0": 0.16666666666666666,
+      "strength": 100,
+      "alpha": 0.001,
+      "log_e_value": -0.697022,
+      "decision": "pass"
+    },
+    {
+      "test": "split",
+      "hits": 500,
+      "misses": 500,
+      "q0": 0.5,
+      "strength": 100,
+      "alpha": 0.001,
+      "log_e_value": -1.20122,
+      "decision": "pass"
+    },
+    {
+      "test": "split",
+      "hits": 430,
+      "misses": 570,
+      "q0": 0.5,
+      "strength": 100,
+      "alpha": 0.001,
+      "log_e_value": 7.74025,
+      "decision": "srm"
+    }
+  ]
+}

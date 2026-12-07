@@ -86,10 +86,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     never moves its revision.
   - A plan removed from the code, a record that is gone, and a refused
     transition are each reported once per process.
-- **Threshold guards** (`{ name:, counts:, max_rate:, min_trials: }`),
-  labelled `sequential: false`, and a guard interface (`name`,
-  `check(stage)` → `Plans::Verdict` with `:pass`, `:trip`, `:thin` or
-  `:srm` and the counts) that sequential guards can implement.
+- **Sequential guards**, valid under the tick's continuous monitoring.
+  They are harm-only mixture likelihood ratio tests at α = 0.05: an
+  e-value, halting at 1/α by Ville's inequality.
+  - `SequentialGuard` (`{ name:, counts:, max_rate: }`) tests one rate
+    against a ceiling, with an exact Beta-mixture closed form.
+  - `TwoArmGuard` (`{ name:, counts:, max_increase: }`, counts per arm)
+    tests the absolute difference against a control arm, with the
+    normal-mixture SPRT. Its variance is the larger of the null-constrained
+    (Farrington–Manning) and unconstrained estimates, so false halts stay
+    below α with arms as unequal as 99 to 1; it is :thin below 30 trials
+    per arm (`min_trials:`) or 10 events across both (`min_events:`).
+  - A Hash with `counts:` and `max_rate:` builds a `SequentialGuard`; add
+    `test: :threshold` for a plain threshold. `max_rate:` must be above 0
+    and below 1, and `max_rate:` × `prior_strength:` at least 1e-6.
+    `test: :sequential` on a `value:` guard raises.
+  - α is per guard, per stage: the README gives the bound for a whole plan,
+    and why events must be counted among the counted trials.
+  - `ThresholdGuard` remains for non-count metrics (`{ name:, value:, max: }`)
+    or, with `test: :threshold`, for a rate looked at plainly. Its verdicts
+    say `sequential: false`.
+  - Verdicts carry `statistic: { e_value:, boundary: }`.
+  - In seeded simulation (5,000 runs, no harm) the one-sample guard halted
+    1.9% of plans over 100 looks and the two-arm guard at most 2.6%
+    over 300 looks at any split from 1/99 to 99/1, against 93% for a
+    threshold.
+- **The split check:** a per-stage sample ratio mismatch test the tick adds
+  for a plan on a `log_exposure:` flag (`srm: false` turns it off).
+  - It counts the units whose first exposure in the epoch came during the
+    stage (the ledger's `first_exposed_at`, through the store's
+    `first_seen_counts`), from `Exposures.settle` seconds (the rules
+    refresh interval plus a minute) after it began, by the value they were
+    served, and tests the rollout's share against the stage's percentage
+    with a two-sided Beta-binomial mixture at α = 0.001. Units seen
+    earlier are left out, whenever they return; rows from before the
+    first-seen migration have no first exposure and aren't counted.
+  - A mismatch holds the plan.
+  - A plan without one says why in its transitions' evidence
+    (`split_check:`), as does one whose store keeps no first exposures.
+  - It decides on the exact counts, but shows them through
+    `config.count_filter`: when a cell is suppressed, its verdict keeps the
+    status, e-value and boundary and leaves the counts and percentages out
+    of the evidence, `halt_reason`, health warnings, `list_plans` and the
+    `Plans::Halted` report.
+- **The guard interface:** any object with `name` and `check(stage)`
+  returning a `Plans::Verdict` (`:pass`, `:trip`, `:thin` or `:srm`, with
+  its counts) can be a guard.
 - **Alerts:** a halt publishes `plan_halted.standard_flags`, which the
   Logger subscriber logs as a warning. A halt no person asked for, or a
   refused pause, is also reported as `StandardFlags::Plans::Halted` through

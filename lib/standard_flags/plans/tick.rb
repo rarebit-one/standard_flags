@@ -7,8 +7,9 @@ module StandardFlags
     #    or ramped it outside the plan, the plan holds (cause :drift), with
     #    what was observed in the evidence, and alerts: a plan never undoes
     #    a person's change.
-    # 2. Every guard is checked, whatever the stage's age: a :trip halts for
-    #    harm and an :srm for a split mismatch, at once.
+    # 2. Every guard is checked, whatever the stage's age, and for a flag
+    #    that logs exposures the SplitCheck too: a :trip halts for harm and
+    #    an :srm for a split mismatch, at once.
     # 3. Before the stage has baked (the run's `bake_seconds`), nothing else
     #    happens.
     # 4. The sample (`sample:`, else the target's population) must reach the
@@ -75,8 +76,11 @@ module StandardFlags
           return halt(run, :drift, :hold, Plans.drift_message(run, stage.target, observed), { observed: observed })
         end
 
-        verdicts = template.guards.map { |guard| check(guard, stage) }
-        evidence = { verdicts: verdicts.map(&:to_h) }
+        guards = template.guards
+        skipped = SplitCheck.skip_reason(template, run, registry)
+        guards += [ SplitCheck.new(run) ] unless skipped
+        verdicts = guards.map { |guard| check(guard, stage) }
+        evidence = { verdicts: verdicts.map(&:to_h), split_check: skipped }.compact
         if (tripped = verdicts.find(&:trip?))
           return halt(run, :harm, template.halt_action(:harm), "guard :#{tripped.guard} tripped: #{tripped.detail}", evidence)
         end

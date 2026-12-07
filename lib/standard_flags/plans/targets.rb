@@ -87,6 +87,15 @@ module StandardFlags
         nil
       end
 
+      # Read fresh from the store (not the process cache), so a decision is
+      # never made on a rule another process changed a moment ago; kept
+      # until this target changes the rule itself. nil without one.
+      def rule
+        return @rule if defined?(@rule)
+
+        @rule = Runtime.enabled? ? Runtime.store.load.rules.find { |candidate| candidate.key == key } : nil
+      end
+
       # Ramp (unless the rule is at `bps`), then Start (unless it is
       # running), each expecting the revision the plan read: the rule as
       # the checks saw it (0 when there was none, which a rule the Ramp
@@ -125,15 +134,6 @@ module StandardFlags
 
         rollout = current.rollout_value || (Runtime.wire(true) if registry[key]&.boolean?)
         rollout if rollout && current.fallthrough_value == rollout
-      end
-
-      # Read fresh from the store (not the process cache), so a decision is
-      # never made on a rule another process changed a moment ago; kept
-      # until this target changes the rule itself.
-      def rule
-        return @rule if defined?(@rule)
-
-        @rule = Runtime.enabled? ? Runtime.store.load.rules.find { |candidate| candidate.key == key } : nil
       end
 
       def forget

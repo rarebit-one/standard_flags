@@ -808,8 +808,8 @@ config.count_filter = ->(counts, key:) { counts.transform_values { |n| n < 3 ? n
 
 It gets `{ value => count }` and returns the same keys with a count to show
 or nil to suppress. The MCP experiment tools, the admin experiment page,
-`flags:exposures:reconcile` and `flags:import_exposures` print only what it
-returns. Every table one
+`flags:exposures:reconcile`, `flags:import_exposures` and a rollout plan's
+[split check](#the-split-check) show only what it returns. Every table one
 surface shows is filtered together: the epoch's counts, each period's, and
 the exposures outside every period (which a subtraction would show). A
 value suppressed or changed in any of them is suppressed in all, so no
@@ -1402,14 +1402,10 @@ plans.
   may advance. The count comes from `sample:` (called with the stage), or
   else from the target's `population`. A flag has no population of its own,
   so a plan with `min_sample:` on a flag needs `sample:`.
-- **`guards:`** are watched on every tick. Each is a Hash for a threshold
-  guard: `counts:` returns `{ trials:, events: }`, and the guard trips when
-  `events / trials` is above `max_rate:` once `min_trials:` trials are in;
-  with fewer it is thin. Any object with `name` and `check(stage)` that
-  returns a `StandardFlags::Plans::Verdict` (`:pass`, `:trip`, `:thin` or
-  `:srm`, with its counts) works too. Threshold guards are not sequential
-  tests: looked at on every tick they raise more false alarms than their
-  rate suggests, and their verdicts say so (`sequential: false`).
+- **`guards:`** are watched on every tick (see [Guards](#guards) below).
+  Each is a Hash that builds one of the gem's guards, or any object with
+  `name` and `check(stage)` returning a `StandardFlags::Plans::Verdict`
+  (`:pass`, `:trip`, `:thin` or `:srm`, with its counts).
 - **`on_halt:`** chooses what a halt does: `:pause` or `:hold`, for every
   cause or per cause (`{ harm:, thin:, srm: }`). By default a tripped
   guard (harm) pauses, and a thin sample or a sample ratio mismatch holds.
@@ -1417,6 +1413,8 @@ plans.
   anyone is harmed, and reverting then would cause an outage over a
   counting problem.
 - **`target:`** limits a template to `:flag` or one `plan_target`.
+- **`srm: false`** turns off the split check that the tick adds for a flag
+  that logs exposures (see [The split check](#the-split-check)).
 
 A run keeps the template's `stages:`, `bake:` and `min_sample:` as they
 were when it started. Editing them changes new runs only, so a deploy can
@@ -1428,6 +1426,189 @@ Guards and `sample:` are called with a `Stage`, which carries `started_at`,
 `bps`, `index`, `plan`, `run_id` and `target` (`target.record` is the app's
 record).
 
+### Guards
+
+The tick looks at every guard on every tick, so a guard's test must stay
+valid however often it is looked at. A fixed-sample test checked every few
+minutes almost always "finds" harm eventually. In a simulation with no harm
+at all (the rate exactly at the ceiling, 100 looks), a plain threshold
+halted 93% of plans. The sequential guards below halted about 2%.
+
+| Hash | Guard | Trips when | Sequential |
+|------|-------|------------|------------|
+| `counts:`, `max_rate:` | `SequentialGuard` | the event rate is shown to be above `max_rate` | yes |
+| `counts:` (per arm), `max_increase:` | `TwoArmGuard` | the treatment's rate is shown to exceed the control's by more than `max_increase` | yes |
+| `value:`, `max:` | `ThresholdGuard` | the value is above `max` | no |
+| `counts:`, `max_rate:`, `test: :threshold` | `ThresholdGuard` | `events / trials` is above `max_rate` (after `min_trials:`) | no |
+
+```ruby
+guards: [
+  # One rate against a ceiling: firmware install failures above 5%.
+  { name: :failures, max_rate: 0.05,
+    counts: ->(stage) { { trials: Install.since(stage.started_at).count,
+                          events: Install.failed.since(stage.started_at).count } } },
+  # Against a comparison arm: escalations in the rollout more than 1 point above the rest.
+  { name: :escalations, max_increase: 0.01,
+    counts: ->(stage) { { treatment: Support.escalation_counts(arm: :on, since: stage.started_at),
+                          control: Support.escalation_counts(arm: :off, since: stage.started_at) } } },
+  # Not a count of events: a threshold, labelled not sequential.
+  { name: :p95_latency, max: 0.8, value: ->(stage) { Checkout.p95_seconds(since: stage.started_at) } }
+]
+```
+
+**Count events among the counted trials.** A guard's `events` must be
+events *of* its `trials`: the failures of the installs counted, not every
+failure logged since the stage started. Above, `Install.failed.since(...)`
+is right only if a failed install is timestamped by when it was installed,
+not by when it failed; otherwise failures of installs from before the stage
+are counted against this stage's installs, and the guard halts on harm
+that isn't there (in simulation, ten such stray events at the first look
+halted every run). Events that are late, or never counted, are safe: they
+only cost the guard power. A `value:` guard can't be sequential; asking for
+`test: :sequential` on one raises.
+
+**How the sequential guards decide.** They test for harm only (one-sided)
+at α = 0.05 by default (`alpha:`). A guard computes an *e-value* Λ: a
+mixture likelihood ratio that, while there is no harm, is a nonnegative
+supermartingale. By Ville's inequality, the chance that Λ ever reaches
+1/α, at any of the unlimited looks, is at most α. A guard trips when
+Λ ≥ 1/α (20 at α = 0.05). Its verdict carries the counts and
+`statistic: { e_value:, boundary: }`, and the audit row of the halt keeps
+both.
+
+That α is per guard, per stage. Each stage (and each resume) starts the
+guards' counts again, so a plan with *s* stages and *g* sequential guards
+halts falsely at most about *s* × *g* × α of the time: in simulation, a
+four-stage plan with no harm halted about 7% of the time with one guard and
+13% with two. Lower `alpha:` (α / *s*, say) for a tighter bound on the
+whole plan.
+
+A pass is only an absence of evidence. A guard with few trials passes
+whatever the rate, so set `min_trials:` (or the template's `min_sample:`)
+to the sample a stage needs before it may advance: at a 5% ceiling, a
+true 7.5% takes a median of 600 trials to trip (95th percentile 1,700).
+
+- **One rate against a ceiling** (`SequentialGuard`). With *x* events in *n*
+  trials and ceiling *p₀*, the null hypothesis is "the rate is at most p₀":
+
+  Λ = ∫ (p/p₀)ˣ ((1−p)/(1−p₀))ⁿ⁻ˣ π(p) dp
+
+  Here π is a Beta(p₀k, (1−p₀)k) prior truncated to p > p₀, and *k* is
+  `prior_strength:` (default 100). The prior centres the mixture just above
+  the ceiling: a larger *k* gives more power against small excesses and
+  less against large ones. Λ has a closed form through the regularised
+  incomplete beta function:
+
+  Λ = B(a+x, b+n−x) · (1 − I_{p₀}(a+x, b+n−x)) / (B(a, b) · (1 − I_{p₀}(a, b)) · p₀ˣ (1−p₀)ⁿ⁻ˣ)
+
+  with a = p₀k and b = (1−p₀)k. It is exact for any count, so it suits
+  rare events and small samples. In simulation, a rate twice the ceiling
+  (10% against 5%) halted after a median of 250 trials (95th percentile
+  500), and 7.5% against 5% after 600 (1,700).
+- **Against a comparison arm** (`TwoArmGuard`). The estimated difference
+  d̂ = p̂_T − p̂_C is tested against the margin δ = `max_increase:`. The
+  mixture SPRT takes a half-normal prior of scale τ = `prior_scale:`
+  (default 0.02) on differences above δ:
+
+  Λ = 2 · √(V/(V+τ²)) · exp(z²/2) · Φ(z), where z = (d̂−δ)/V divided by √(1/V + 1/τ²)
+
+  V, the variance of d̂, is the larger of two estimates: the one at the
+  rates that best fit the null, p_T − p_C = δ (Farrington and Manning; the
+  pooled rate when δ = 0), and the one at each arm's own rate. In a plan
+  the arms are the rollout and the rest, as unequal as the stage (1% of
+  traffic against 99%, then 99% against 1%), and each estimate alone
+  understates V for one of those shapes, which lets false halts climb past
+  α. Rates are kept half an event from 0 and 1, so an arm with no events
+  still has a variance.
+
+  This is asymptotic (a normal approximation), so the guard is :thin until
+  each arm has `min_trials:` (default 30) and the two together have
+  `min_events:` (default 10). In simulation, 8% against a 5% control
+  halted after a median of 1,000 trials per arm with equal arms (95th
+  percentile 2,400), 620 rollout trials at a 1% stage, and 700 control
+  trials at a 90% stage.
+- **Simulated false halts** (no harm, a look at every batch, 5,000 runs
+  each):
+
+  | Guard | Setting | False halts |
+  |-------|---------|-------------|
+  | One-sample | rate at the ceiling (5%), 100 looks | 1.9% |
+  | One-sample | 1% and 0.2% ceilings, smaller batches | 1.75–2.15% (2,000 runs) |
+  | Two-arm | equal arms (500/500 a look), 0.2%, 1%, 5% and 20% in both, 300 looks | 0.28–2.6% |
+  | Two-arm | the rollout 90% or 99% of traffic (900/100, 990/10), same rates | 0–2.3% |
+  | Two-arm | the rollout 10% or 1% (100/900, 10/990), same rates | 0–2.4% |
+  | Two-arm | at the margin (6% against 5%, δ = 1 point), the same five splits | 0.86–2.3% |
+  | Split check | a whole 1% → 10% → 50% → 100% ramp, returning units (2,000 runs) | 0.05% |
+  | Threshold, for comparison | rate at the ceiling | 93% |
+
+  Every sequential figure is below its α (5%, or 0.1% for the split check
+  at each stage). The specs rerun smaller versions of these simulations,
+  seeded, on every build; set `STANDARD_FLAGS_LONG_SIMULATIONS=1` for the
+  full ones.
+
+#### The split check
+
+For a plan on a flag declared `log_exposure: true`, the tick also checks
+the stage's sample ratio: whether the units first seen during the stage
+split between the rollout and the rest as the stage's percentage says. A
+mismatch means the counts can't be trusted (logging lost in one arm, bots,
+a broken bucketing path), so the plan **holds**, and never pauses. In
+simulation, a ramp that lost a fifth of the rollout's units from the ledger
+was held every time (a tenth: a third of the time).
+
+Only units *first* seen during the stage count. A `log_exposure:` flag
+keeps one ledger row per unit per epoch, rewritten with the value served
+whenever a returning unit is served a different one, so a row's
+`exposed_at` can belong to any earlier stage, or to a ramp before the plan.
+The ledger's `first_exposed_at` (from the first-seen migration) is written
+once and never moved. A unit's bucket doesn't depend on when it first
+arrives, so among the units first seen during the stage the share served
+the rollout value is the stage's percentage, whatever was served before:
+
+- *hits* are those units served the rollout value, *misses* the rest;
+- the expected share of hits is the stage's percentage.
+
+Counting starts once the stage has settled: `config.refresh_interval` plus
+a minute after it began (`Exposures.settle`, the window a weight period's
+sample ratio check waits out too). Until then, processes that read the rules before
+the change, and units of work that pinned them, can still serve the
+previous percentage. A job that keeps one set of rules for longer than that
+while exposing new units can still skew the count.
+
+A two-sided Beta(q₀k, (1−q₀)k) mixture of binomial likelihood ratios tests
+it at α = 0.001. It is a martingale with no mismatch, so it is valid under
+continuous monitoring too. There is nothing to compare at 100%. Until the
+first-seen migration has run, the check passes and says why. A plan
+without a split check (an app record, a flag that doesn't log exposures,
+or `srm: false`) says why in each transition's evidence (`split_check:`).
+
+The test runs on the exact counts, but what it shows passes through
+`config.count_filter`: the table is every value the flag declares and any
+other the ledger holds, so an empty side is a cell too. When the filter
+suppresses or changes a cell (or raises), the verdict keeps its status,
+e-value and boundary and drops its counts, and its detail gives no counts
+or percentages. That verdict is what the audit evidence, `halt_reason`,
+the health warnings, `list_plans` and the `Plans::Halted` report carry.
+
+**References.**
+- J. Ville, *Étude critique de la notion de collectif* (1939): the maximal
+  inequality.
+- A. Wald, "Sequential tests of statistical hypotheses", *Annals of
+  Mathematical Statistics* 16 (1945).
+- H. Robbins, "Statistical methods related to the law of the iterated
+  logarithm", *Annals of Mathematical Statistics* 41 (1970): mixture
+  martingales.
+- R. Johari, P. Koomen, L. Pekelis, D. Walsh, "Always valid inference:
+  continuous monitoring of A/B tests", *Operations Research* 70 (2022): the
+  normal-mixture SPRT.
+- S. Howard, A. Ramdas, J. McAuliffe, J. Sekhon, "Time-uniform,
+  nonparametric, nonasymptotic confidence sequences", *Annals of
+  Statistics* 49 (2021).
+- M. Lindon, A. Malek, "Anytime-valid inference for multinomial count
+  data", *NeurIPS* (2022): sequential sample ratio mismatch tests.
+- A. Ramdas, P. Grünwald, V. Vovk, G. Shafer, "Game-theoretic statistics
+  and safe anytime-valid inference", *Statistical Science* 38 (2023).
+
 ### The tick
 
 `StandardFlags::Plans.tick!` (which PlanTickJob runs) takes a lease, so
@@ -1438,8 +1619,9 @@ only one tick runs at a time across processes; a second tick returns
    or ramped it outside the plan, the plan holds (cause `drift`, with what
    it observed in the audit row) and alerts. **A plan never undoes a
    person's change to its target.**
-2. Every guard is checked, whatever the stage's age. A trip halts the plan
-   at once for harm, and a mismatch for `srm`.
+2. Every guard is checked, whatever the stage's age, and so is the split
+   check for a flag that logs exposures. A trip halts the plan at once for
+   harm, and a mismatch for `srm`.
 3. Before the stage has baked, nothing else happens.
 4. If the sample is short of `min_sample:`, or a guard is thin or raised,
    the stage waits. A stage still thin after twice its bake halts for
