@@ -17,6 +17,21 @@ module StandardFlags
         id key status hash_version salt percentage_bps rollout_value variant_weights fallthrough_value
         stop_value conditions cohorts member_count lock_version full_since last_evaluated_at updated_at
       ].freeze
+      # Read only once the exposures migration has added it.
+      EPOCH_COLUMN = :exposure_epoch
+      EXPOSURE_COLUMNS = %i[rule_id epoch unit unit_key value exposed_at].freeze
+      EXPOSURES_TABLE = "standard_flags_exposures".freeze
+      # The counts of one rule's epoch, with $deltas (value, n) added:
+      # "{epoch}" => { value => count }.
+      BUMP_COUNTS = "exposure_counts || jsonb_build_object(%<epoch>s, " \
+                    "COALESCE(exposure_counts -> %<epoch>s, '{}'::jsonb) || " \
+                    "(SELECT jsonb_object_agg(d.value, COALESCE((exposure_counts -> %<epoch>s ->> d.value)::bigint, 0) + d.n) " \
+                    "FROM deltas d))".freeze
+      # Every epoch's counts rebuilt from the ledger, for the rule row `r`.
+      RECOUNT = "COALESCE((SELECT jsonb_object_agg(per_epoch.epoch::text, per_epoch.counts) FROM " \
+                "(SELECT e.epoch, jsonb_object_agg(e.value, e.n) AS counts FROM " \
+                "(SELECT epoch, value, count(*) AS n FROM standard_flags_exposures " \
+                "WHERE rule_id = standard_flags_rules.id GROUP BY epoch, value) e GROUP BY e.epoch) per_epoch), '{}'::jsonb)".freeze
       COHORT_COLUMNS = %i[id key name description unit member_count archived_at].freeze
       MEMBERSHIP_COLUMNS = %i[rule_id cohort_id unit unit_key value expires_at].freeze
       NEXT_REVISION = "nextval(pg_get_serial_sequence('standard_flags_state', 'revision'))".freeze
@@ -46,8 +61,9 @@ module StandardFlags
 
       def load
         read("rule load") do
+          columns = rule_columns
           Loaded.new(
-            rules: Models::Rule.pluck(*RULE_COLUMNS).map { |row| Rule.build(**RULE_COLUMNS.zip(row).to_h) },
+            rules: Models::Rule.pluck(*columns).map { |row| Rule.build(**columns.zip(row).to_h) },
             cohorts: Models::Cohort.pluck(*COHORT_COLUMNS).map { |row| Cohort.build(**COHORT_COLUMNS.zip(row).to_h) }
           )
         end
@@ -99,6 +115,90 @@ module StandardFlags
         raise unless e.cause&.class&.name == "PG::UndefinedTable"
 
         false
+      end
+
+      # Whether the exposures migration has run: its table and the rule's
+      # epoch column both exist. Checked once per store; until then (an app
+      # that upgraded the gem without migrating), experiments serve as they
+      # did before the ledger, and the health check warns.
+      def exposures?
+        return @exposures if defined?(@exposures)
+
+        @exposures = Models::Record.with_connection do |connection|
+          connection.data_source_exists?(EXPOSURES_TABLE) && connection.column_exists?(:standard_flags_rules, EPOCH_COLUMN)
+        end
+      rescue StandardError
+        false
+      end
+
+      def exposures(unit, unit_keys, rule_ids)
+        read("exposure lookup", quote: false) do
+          Models::Exposure.where(unit: unit.to_s, unit_key: unit_keys, rule_id: rule_ids)
+                          .pluck(*EXPOSURE_COLUMNS)
+                          .map { |row| Exposure.new(**EXPOSURE_COLUMNS.zip(row).to_h) }
+        end
+      end
+
+      # One statement: insert the claims (ON CONFLICT DO NOTHING, or DO
+      # UPDATE when `replace` and the value differs), then add what it wrote
+      # (less any value a replaced row had) to the rule's exposure_counts.
+      # Data-modifying CTEs all see one snapshot and always run to the end.
+      # In a savepoint, so a failure inside a host transaction rolls back
+      # only the claim. Unit keys are bound (and named unit_key, so log
+      # filtering covers them), never inlined.
+      def claim_exposures(rule_id:, epoch:, unit:, entries:, replace:)
+        return {} if entries.empty?
+
+        guard("exposure write") do
+          Models::Record.transaction(requires_new: true) do
+            Models::Record.with_connection do |connection|
+              sql, binds = claim_sql(rule_id, epoch, unit, entries, replace)
+              connection.exec_query(sql, "StandardFlags exposure claim", binds, prepare: false).rows.to_h
+            end
+          end
+        end
+      end
+
+      def exposure_counts(keys)
+        read("exposure counts") do
+          Models::Rule.where(key: keys.map(&:to_s)).pluck(:key, :exposure_counts).to_h do |key, counts|
+            [ key.to_sym, Values.deep_freeze(counts || {}) ]
+          end
+        end
+      end
+
+      # Locks each rule (so no claim's counter bump lands between the read
+      # and the rewrite), then rewrites its counts from the ledger.
+      def reconcile_exposures(keys = nil)
+        guard("exposure reconcile") do
+          Models::Record.transaction(requires_new: true) do
+            scope = Models::Rule.order(:key)
+            scope = scope.where(key: keys.map(&:to_s)) if keys
+            before = scope.lock.pluck(:id, :key, :exposure_counts)
+            ids = before.map(&:first)
+            Models::Rule.where(id: ids).update_all("exposure_counts = #{RECOUNT}")
+            after = Models::Rule.where(id: ids).pluck(:id, :exposure_counts).to_h
+            before.filter_map do |id, key, counts|
+              [ key.to_sym, Values.deep_freeze(counts || {}), Values.deep_freeze(after[id] || {}) ] unless (counts || {}) == after[id]
+            end
+          end
+        end
+      end
+
+      # Each rule in its own transaction: a share lock on the rule row (so a
+      # Start waits for the purge), and only while it isn't running.
+      def purge_exposures(cutoffs)
+        guard("exposure purge") do
+          cutoffs.each_with_object({}) do |(key, before), deleted|
+            Models::Record.transaction(requires_new: true) do
+              id = Models::Rule.where(key: key.to_s).where.not(status: "running").lock("FOR SHARE").pick(:id)
+              next unless id
+
+              deleted[key.to_sym] = Models::Exposure.where(rule_id: id, exposed_at: ...before).delete_all
+              Models::Rule.where(id: id).update_all("exposure_counts = #{RECOUNT}")
+            end
+          end
+        end
       end
 
       # With prepared statements off (common behind a transaction-mode
@@ -404,7 +504,8 @@ module StandardFlags
         end
 
         def rule(record)
-          Runtime::Rule.build(**RULE_COLUMNS.to_h { |column| [ column, record.public_send(column) ] })
+          columns = RULE_COLUMNS + (record.has_attribute?(EPOCH_COLUMN) ? [ EPOCH_COLUMN ] : [])
+          Runtime::Rule.build(**columns.to_h { |column| [ column, record.public_send(column) ] })
         end
 
         def cohort(record)
@@ -452,6 +553,67 @@ module StandardFlags
         yield
       rescue StandardError => e
         raise StoreError.new("#{what} failed: #{e.class}", cause_class: e.class.name), cause: nil
+      end
+
+      def rule_columns
+        Models::Rule.column_names.include?(EPOCH_COLUMN.to_s) ? RULE_COLUMNS + [ EPOCH_COLUMN ] : RULE_COLUMNS
+      end
+
+      # [sql, binds] for claim_exposures. $1 rule_id, $2 epoch, $3 unit,
+      # $4 now, $5 epoch as the counts key, then unit_key and value per
+      # entry.
+      def claim_sql(rule_id, epoch, unit, entries, replace)
+        id_type = Models::Exposure.columns_hash.fetch("rule_id").sql_type
+        rows = entries.each_index.map { |i| "($#{6 + (2 * i)}::text, $#{7 + (2 * i)}::text)" }
+        conflict = if replace
+          "DO UPDATE SET value = EXCLUDED.value, exposed_at = EXCLUDED.exposed_at " \
+            "WHERE standard_flags_exposures.value <> EXCLUDED.value"
+        else
+          "DO NOTHING"
+        end
+        sql = <<~SQL.squish
+          WITH input (unit_key, value) AS (VALUES #{rows.join(', ')}),
+          prior AS (
+            SELECT unit_key, value FROM standard_flags_exposures
+            WHERE rule_id = $1::#{id_type} AND epoch = $2::integer AND unit_key IN (SELECT unit_key FROM input)
+          ),
+          claimed AS (
+            INSERT INTO standard_flags_exposures (rule_id, epoch, unit, unit_key, value, exposed_at)
+            SELECT $1::#{id_type}, $2::integer, $3::text, unit_key, value, $4::timestamp FROM input
+            ON CONFLICT (rule_id, epoch, unit_key) #{conflict}
+            RETURNING unit_key, value
+          ),
+          deltas AS (
+            SELECT value, sum(n) AS n FROM (
+              SELECT value, 1 AS n FROM claimed
+              UNION ALL
+              SELECT prior.value, -1 FROM prior JOIN claimed ON claimed.unit_key = prior.unit_key
+            ) moves GROUP BY value
+          ),
+          counted AS (
+            UPDATE standard_flags_rules SET exposure_counts = #{format(BUMP_COUNTS, epoch: '$5::text')}
+            WHERE id = $1::#{id_type} AND EXISTS (SELECT 1 FROM deltas)
+            RETURNING 1
+          )
+          SELECT unit_key, value FROM claimed
+        SQL
+        [ sql, claim_binds(rule_id, epoch, unit, entries) ]
+      end
+
+      def claim_binds(rule_id, epoch, unit, entries)
+        bind = ->(name, value, type) { ::ActiveRecord::Relation::QueryAttribute.new(name, value, type) }
+        exposure = Models::Exposure
+        [
+          bind.call("rule_id", rule_id, exposure.type_for_attribute(:rule_id)),
+          bind.call("epoch", epoch, exposure.type_for_attribute(:epoch)),
+          bind.call("unit", unit.to_s, exposure.type_for_attribute(:unit)),
+          bind.call("exposed_at", Time.now.utc, exposure.type_for_attribute(:exposed_at)),
+          bind.call("epoch_key", epoch.to_s, ::ActiveRecord::Type::String.new),
+          *entries.flat_map do |unit_key, value|
+            [ bind.call("unit_key", unit_key.to_s, exposure.type_for_attribute(:unit_key)),
+              bind.call("value", value.to_s, exposure.type_for_attribute(:value)) ]
+          end
+        ]
       end
 
       def state_row_missing?

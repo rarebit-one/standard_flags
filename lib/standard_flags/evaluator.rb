@@ -5,19 +5,35 @@ module StandardFlags
   # returns that flag's `fail:` value with reason ERROR, reports once through
   # Rails.error, and leaves every other flag alone.
   #
+  # `expose: true` is the asking path (`variant`, `evaluate`, `on?`): when a
+  # running rule's split decided a flag that logs exposures, the unit's
+  # exposure is claimed (StandardFlags::Exposures). Every other caller
+  # (peek, payloads, OFREP, snapshots, operator tools) records nothing.
+  #
   # @api private
   module Evaluator
+    # What the memo keeps per flag and context: the evaluation, and what the
+    # exposure ledger would record for it (a Runtime::Candidate, or nil).
+    Resolution = Data.define(:evaluation, :candidate)
+
     module_function
 
-    def evaluate(registry, key, context)
+    def evaluate(registry, key, context, expose: false)
       key = key.to_sym
       definition = registry[key]
       return unknown(registry, key) unless definition
 
-      evaluation = Memo.fetch(memo_key(registry, definition, context)) { resolve(registry, definition, context) }
+      memo_key, resolution = resolution(registry, definition, context)
+      evaluation = expose && resolution.candidate ? Exposures.expose(registry, definition, resolution, memo_key) : resolution.evaluation
       Runtime.track_compat(definition, context) if definition.compat_window?
       sample(evaluation)
       evaluation
+    end
+
+    # [memo key, Resolution], memoised for the unit of work.
+    def resolution(registry, definition, context)
+      memo_key = memo_key(registry, definition, context)
+      [ memo_key, Memo.fetch(memo_key) { resolve(registry, definition, context) } ]
     end
 
     # With runtime rules on, or a static rule, the answer depends on the
@@ -33,20 +49,31 @@ module StandardFlags
     end
 
     def resolve(registry, definition, context)
+      trail = Resolvers::Trail.new
       request = Resolvers::Request.new(
         registry: registry,
         definition: definition,
         context: context,
         env_name: (context.env || registry.current_env).to_s,
-        env: StandardFlags.config.env_source
+        env: StandardFlags.config.env_source,
+        trail: trail
       )
       Resolvers::CHAIN.each do |resolver|
         evaluation = resolver.call(request)
-        return evaluation if evaluation
+        return Resolution.new(evaluation, candidate(trail.candidate, evaluation)) if evaluation
       end
     rescue StandardError => e
       Reporting.once(:error, definition.key, e.class.name) { Reporting.report(e, flag: definition.key.to_s) }
-      Evaluation.build(definition, definition.fail_value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL)
+      Resolution.new(Evaluation.build(definition, definition.fail_value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL), nil)
+    end
+
+    # A candidate stands only when the evaluation it came with served; one
+    # left without a value (a unit outside a logging flag's percentage)
+    # records whatever was served instead: the fallthrough or code default.
+    def candidate(candidate, evaluation)
+      return nil if candidate.nil? || evaluation.error?
+
+      candidate.value.nil? ? candidate.with(value: Runtime.wire(evaluation.value)) : candidate
     end
 
     def unknown(registry, key)

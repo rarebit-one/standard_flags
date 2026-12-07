@@ -4,8 +4,8 @@ require "stringio"
 # Specs tagged :db run against Postgres and only when DATABASE_URL is set,
 # so the default matrix never needs a database (or loads ActiveRecord).
 module DatabaseHelpers
-  TABLES = %w[standard_flags_memberships standard_flags_cohorts standard_flags_rules standard_flags_state
-              standard_flags_compat_stats].freeze
+  TABLES = %w[standard_flags_exposures standard_flags_memberships standard_flags_cohorts standard_flags_rules
+              standard_flags_state standard_flags_compat_stats].freeze
 
   module_function
 
@@ -67,7 +67,8 @@ module DatabaseHelpers
     capture_stdout { StandardFlags::Generators::MigrationsGenerator.start([ "--no-check-tables" ], destination_root: destination) }
     load Dir[File.join(destination, "db/migrate/*_create_standard_flags_tables.rb")].first
     load Dir[File.join(destination, "db/migrate/*_create_standard_flags_compat_stats.rb")].first
-    migrations = [ CreateStandardFlagsTables, CreateStandardFlagsCompatStats ]
+    load Dir[File.join(destination, "db/migrate/*_create_standard_flags_exposures.rb")].first
+    migrations = [ CreateStandardFlagsTables, CreateStandardFlagsCompatStats, CreateStandardFlagsExposures ]
     (direction == :down ? migrations.reverse : migrations).each { |migration| migration.migrate(direction) }
   end
 

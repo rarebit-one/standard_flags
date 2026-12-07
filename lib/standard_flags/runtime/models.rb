@@ -42,6 +42,12 @@ module StandardFlags
       class CompatStat < Record
         self.table_name = "standard_flags_compat_stats"
       end
+
+      # The exposure ledger, from the exposures migration. Its unit_key is
+      # covered by the same global filter as memberships'.
+      class Exposure < Record
+        self.table_name = "standard_flags_exposures"
+      end
     end
 
     Runtime.filter_unit_keys!(::ActiveRecord::Base)

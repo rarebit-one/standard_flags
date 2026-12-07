@@ -20,6 +20,11 @@ module StandardFlags
   #                                          context doesn't have
   # * client_invalid.standard_flags        — a client header that didn't
   #                                          parse (field and header name)
+  # * exposure.standard_flags              — an asked-for value claimed a
+  #                                          unit's exposure (key, unit,
+  #                                          value, epoch; never the unit key)
+  # * exposures_reconciled.standard_flags  — flags:exposures:reconcile ran
+  # * exposures_purged.standard_flags      — exposures past retention purged
   #
   # @api private
   class Subscribers

@@ -22,7 +22,7 @@ versions passed outside SemVer).
 | File | Suite | Scope | In → out |
 |---|---|---|---|
 | `resolution.json`, `guards_and_errors.json`, `legacy_env.json`, `permanent_flags.json` | `evaluation` | server | registry, environment, env vars → value, variant, reason, error code, deciding variable |
-| `runtime/*.json` | `runtime` | server | stored rule, cohorts, memberships, context → evaluation and `rule_id`. `runtime/code_rules.json` adds rules declared in code (`registry.static_rules`, each with a `precedence`) and per-platform code defaults (`platform_default`). |
+| `runtime/*.json` | `runtime` | server | stored rule, cohorts, memberships, context → evaluation and `rule_id`. `runtime/code_rules.json` adds rules declared in code (`registry.static_rules`, each with a `precedence`) and per-platform code defaults (`platform_default`). `runtime/exposures.json` adds the exposure ledger: cases may seed `exposures` (rows; `epoch` defaults to the rule's `exposure_epoch`), pick a `read` (`evaluate`, the default, or `peek`), and expect `expected.exposure` (`fresh`, `existing` or null) and `expected_exposures` (the flag's rows afterwards, any order). |
 | `operations/write_path.json` | `operations` | server | operations applied in order → evaluations |
 | `bucket_vectors.json` | `bucket_vectors` | server | salt, unit key, decision → bucket |
 | `bucket_layouts.json` | `bucket_layouts` | server | version, salt, unit key, decision, ordered weights → bucket, value |

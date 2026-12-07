@@ -169,7 +169,7 @@ RSpec.describe "resolution" do
       events = capture_events { StandardFlags.evaluate(:new_checkout) }
       expect(events).to eq([ [ "evaluate.standard_flags",
                                { key: :new_checkout, value: false, variant: "off", reason: "DEFAULT",
-                                 error_code: nil, rule_id: nil, source_env_var: nil } ] ])
+                                 error_code: nil, rule_id: nil, source_env_var: nil, exposure: nil } ] ])
     end
   end
 

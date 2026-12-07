@@ -58,6 +58,21 @@ namespace :flags do
   desc "Delete memberships removed or expired longer ago than config.membership_retention: REASON="
   task(purge: :environment) { run_change.call(:purge) }
 
+  namespace :exposures do
+    desc "Rebuild exposure counts from the exposure ledger: [KEYS=a,b] (every rule when omitted)"
+    task reconcile: :environment do
+      keys = ENV["KEYS"].to_s.split(",").map(&:strip).reject(&:empty?)
+      changed = StandardFlags::Runtime.reconcile_exposures!(keys.empty? ? nil : keys)
+      puts StandardFlags::Exposures.render_reconciled(changed)
+    end
+
+    desc "Delete exposures past config.exposure_retention (never a running rule's)"
+    task purge: :environment do
+      deleted = StandardFlags::Runtime.purge_exposures!
+      puts StandardFlags::Exposures.render_purged(deleted)
+    end
+  end
+
   desc "Check flag references: fail on undeclared keys, warn on unreferenced flags"
   task refs: :environment do
     refs = StandardFlags::Tooling::Refs.new(root: Rails.root)

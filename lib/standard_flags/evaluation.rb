@@ -11,7 +11,17 @@ module StandardFlags
   #                      "variants", "fallthrough" or "stopped". nil otherwise.
   # * `source_env_var` — the NAME of the environment variable that decided the
   #                      value, never its contents.
-  Evaluation = Data.define(:key, :value, :variant, :reason, :error_code, :rule_id, :source_env_var) do
+  # * `exposure`       — what asking for the value recorded in the exposure
+  #                      ledger: `:fresh` (this call claimed the unit's
+  #                      exposure), `:existing` (an earlier one stands), or
+  #                      nil (nothing to record: a peek, a payload, a pin, an
+  #                      override, a flag that logs no exposures, a value no
+  #                      split decided, or a failed write).
+  Evaluation = Data.define(:key, :value, :variant, :reason, :error_code, :rule_id, :source_env_var, :exposure) do
+    def initialize(exposure: nil, **attributes)
+      super
+    end
+
     def self.build(definition, value, reason:, error_code: nil, rule_id: nil, source_env_var: nil)
       new(
         key: definition.key,
@@ -37,6 +47,12 @@ module StandardFlags
 
     def pinned?
       !source_env_var.nil?
+    end
+
+    # Whether this call claimed the unit's first exposure: when to stamp a
+    # funnel with the variant.
+    def fresh?
+      exposure == :fresh
     end
   end
 end

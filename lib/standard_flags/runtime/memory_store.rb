@@ -21,10 +21,13 @@ module StandardFlags
     # if the block raises; after_commit blocks run once it returns, outside
     # the lock. Removed memberships are kept, as in the database, until
     # `purge`.
+    #
+    # It keeps the exposure ledger too: `put_exposure` seeds a row, and
+    # `exposure_rows` lists them for specs.
     class MemoryStore < Store
       RULE_ATTRIBUTES = %i[
         status hash_version salt percentage_bps rollout_value variant_weights
-        fallthrough_value stop_value conditions cohorts full_since last_evaluated_at updated_at
+        fallthrough_value stop_value conditions cohorts full_since last_evaluated_at updated_at exposure_epoch
       ].freeze
       # A removed membership and when it was removed.
       Removed = Data.define(:membership, :removed_at)
@@ -45,6 +48,8 @@ module StandardFlags
         @reads = Hash.new(0)
         @pending = nil # after_commit blocks of the write in progress
         @compat = {}
+        @exposures = {} # [rule_id, epoch, unit_key] => Exposure
+        @exposure_counts = Hash.new { |h, id| h[id] = {} } # rule_id => { "epoch" => { value => count } }
       end
 
       def revision
@@ -215,6 +220,89 @@ module StandardFlags
         end
       end
 
+      def exposures?
+        true
+      end
+
+      def exposures(unit, unit_keys, rule_ids)
+        unit = unit.to_s
+        keys = unit_keys.map(&:to_s)
+        @mutex.synchronize do
+          @reads[:exposures] += 1
+          @exposures.values.select { |e| e.unit == unit && keys.include?(e.unit_key) && rule_ids.include?(e.rule_id) }
+        end
+      end
+
+      def claim_exposures(rule_id:, epoch:, unit:, entries:, replace:)
+        now = Time.now.utc
+        @mutex.synchronize do
+          @reads[:claim_exposures] += 1
+          entries.each_with_object({}) do |(unit_key, value), written|
+            id = [ rule_id, epoch, unit_key.to_s ]
+            prior = @exposures[id]
+            next if prior && (!replace || prior.value == value.to_s)
+
+            count_exposure(rule_id, epoch, prior.value, -1) if prior
+            store_exposure(Exposure.new(rule_id: rule_id, epoch: epoch, unit: unit.to_s, unit_key: unit_key.to_s,
+                                        value: value.to_s, exposed_at: now))
+            written[unit_key.to_s] = value.to_s
+          end
+        end
+      end
+
+      def exposure_counts(keys)
+        @mutex.synchronize do
+          keys.map(&:to_sym).filter_map { |key| (rule = @rules[key]) && [ key, Values.deep_freeze(@exposure_counts[rule.id]) ] }.to_h
+        end
+      end
+
+      def reconcile_exposures(keys = nil)
+        @mutex.synchronize do
+          rules = keys ? keys.filter_map { |key| @rules[key.to_sym] } : @rules.values
+          rules.sort_by(&:key).filter_map do |rule|
+            before = Values.deep_freeze(@exposure_counts[rule.id])
+            after = recount_exposures(rule.id)
+            [ rule.key, before, after ] unless before == after
+          end
+        end
+      end
+
+      def purge_exposures(cutoffs)
+        @mutex.synchronize do
+          cutoffs.each_with_object({}) do |(key, before), deleted|
+            rule = @rules[key.to_sym]
+            next unless rule && !rule.running?
+
+            gone = @exposures.select { |_, e| e.rule_id == rule.id && e.exposed_at < before }.keys
+            gone.each { |id| @exposures.delete(id) }
+            recount_exposures(rule.id)
+            deleted[rule.key] = gone.size
+          end
+        end
+      end
+
+      # Seeds one exposure of a rule (in its current epoch unless `epoch:`
+      # is given), counting it as a claim would. Not counted in `reads`.
+      def put_exposure(key, unit:, unit_key:, value:, epoch: nil, exposed_at: Time.now.utc)
+        @mutex.synchronize do
+          rule = @rules.fetch(key.to_sym) { raise ArgumentError, "no rule for :#{key}; put_rule first" }
+          epoch ||= rule.exposure_epoch
+          prior = @exposures[[ rule.id, epoch, unit_key.to_s ]]
+          count_exposure(rule.id, epoch, prior.value, -1) if prior
+          store_exposure(Exposure.new(rule_id: rule.id, epoch: epoch, unit: unit.to_s, unit_key: unit_key.to_s,
+                                      value: Runtime.wire(value), exposed_at: exposed_at))
+        end
+      end
+
+      # The exposures of one rule (every rule when nil), oldest first, for
+      # specs. Not counted in `reads`.
+      def exposure_rows(key = nil)
+        @mutex.synchronize do
+          id = key && @rules[key.to_sym]&.id
+          @exposures.values.select { |e| key.nil? || e.rule_id == id }.sort_by(&:exposed_at)
+        end
+      end
+
       # Removed memberships, for specs. Not counted in `reads`.
       def removed_memberships
         @mutex.synchronize { @removed.map(&:membership) }
@@ -364,6 +452,28 @@ module StandardFlags
 
       def next_id
         @next_id += 1
+      end
+
+      def store_exposure(exposure)
+        @exposures[[ exposure.rule_id, exposure.epoch, exposure.unit_key ]] = exposure
+        count_exposure(exposure.rule_id, exposure.epoch, exposure.value, 1)
+      end
+
+      def count_exposure(rule_id, epoch, value, delta)
+        epoch_counts = (@exposure_counts[rule_id][epoch.to_s] ||= {})
+        epoch_counts[value] = epoch_counts.fetch(value, 0) + delta
+      end
+
+      def recount_exposures(rule_id)
+        counts = {}
+        @exposures.each_value do |e|
+          next unless e.rule_id == rule_id
+
+          epoch_counts = (counts[e.epoch.to_s] ||= {})
+          epoch_counts[e.value] = epoch_counts.fetch(e.value, 0) + 1
+        end
+        @exposure_counts[rule_id] = counts
+        Values.deep_freeze(counts)
       end
 
       def normalize_rule(attributes)

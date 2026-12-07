@@ -1,0 +1,257 @@
+require "spec_helper"
+
+RSpec.describe "the exposure ledger on Postgres", :db do
+  registry = proc do
+    instance_eval(&RuntimeHelpers::REGISTRY)
+    flag :logged_checkout, owner: "payments", remove_by: "2027-01-01", final: true, unit: :account, log_exposure: true
+  end
+
+  let(:models) { StandardFlags::Runtime::Models }
+  let(:store) { StandardFlags::Runtime.store }
+  let(:weights) { { "control" => 3_400, "savings" => 3_300, "privacy" => 3_300 } }
+
+  before do
+    require "standard_flags/runtime/active_record_store"
+    StandardFlags.config.runtime_rules = true
+    StandardFlags.config.track_evaluations = false
+  end
+
+  def rule!(key, **attributes)
+    models::Rule.create!(key: key.to_s, salt: key.to_s, status: "running", **attributes).tap do
+      models::State.update_all("revision = revision + 1")
+    end
+  end
+
+  def unit_of_work(&)
+    Rails.application.executor.wrap(&)
+  end
+
+  def hashed(key)
+    StandardFlags::Bucket.layout(StandardFlags::Bucket.v2("variant", "home_hero", key.to_s), weights, weights.keys)
+  end
+
+  def counts(key = :home_hero)
+    models::Rule.where(key: key.to_s).pick(:exposure_counts)
+  end
+
+  # Loads the rules, so only the reads under test are counted.
+  def warm!
+    StandardFlags.evaluate(:global_banner)
+  end
+
+  describe "query counts", registry: registry do
+    before { rule!(:home_hero, variant_weights: weights) }
+
+    it "costs one read and one claim for a fresh unit, asked any number of times in a unit of work" do
+      warm!
+      fresh = DatabaseHelpers.queries { unit_of_work { 3.times { StandardFlags.variant(:home_hero, for: for_account(1)) } } }
+      expect(fresh.size).to eq(2)
+      expect(fresh.first).to start_with(%(SELECT "standard_flags_exposures"))
+      expect(fresh.last).to start_with("WITH input")
+    end
+
+    it "costs one read once the unit is exposed" do
+      StandardFlags.variant(:home_hero, for: for_account(1))
+      existing = DatabaseHelpers.queries do
+        unit_of_work do
+          StandardFlags.peek(:home_hero, for: for_account(1))
+          expect(StandardFlags.evaluate(:home_hero, for: for_account(1)).exposure).to eq(:existing)
+        end
+      end
+      expect(existing.size).to eq(1)
+      expect(models::Exposure.count).to eq(1)
+      expect(counts).to eq("1" => { hashed(1) => 1 })
+    end
+
+    it "answers a batch in two queries" do
+      warm!
+      accounts = (1..40).map { |id| account(id) }
+      batch = DatabaseHelpers.queries { StandardFlags.variants(:home_hero, for: accounts) }
+      expect(batch.size).to eq(2)
+      expect(models::Exposure.count).to eq(40)
+      expect(counts["1"].values.sum).to eq(40)
+    end
+
+    it "answers a batch in three queries when the rule has members" do
+      models::Rule.where(key: "home_hero").update_all(member_count: 1)
+      models::Membership.create!(rule_id: models::Rule.pick(:id), unit: "account", unit_key: "41", value: "savings")
+      models::State.update_all("revision = revision + 1")
+      warm!
+      more = (41..60).map { |id| account(id) }
+      answers = nil
+      batch = DatabaseHelpers.queries { answers = StandardFlags.variants(:home_hero, for: more) }
+      expect(batch.size).to eq(3)
+      expect(answers[account(41)]).to eq("savings")
+      expect(models::Exposure.count).to eq(19)
+    end
+  end
+
+  describe "concurrent claims", registry: registry do
+    before { rule!(:home_hero, variant_weights: weights) }
+
+    def race(threads)
+      barrier = Concurrent::CyclicBarrier.new(threads)
+      Array.new(threads) do |index|
+        Thread.new do
+          models::Record.connection_pool.with_connection do
+            barrier.wait
+            yield index
+          end
+        end
+      end.map(&:value)
+    end
+
+    it "lets exactly one of several writers claim a unit, whatever each would have recorded" do
+      id = models::Rule.pick(:id)
+      values = %w[control savings privacy control]
+      written = race(4) do |index|
+        store.claim_exposures(rule_id: id, epoch: 1, unit: :account, entries: [ [ "7", values[index] ] ], replace: false)
+      end
+      winners = written.reject(&:empty?)
+      expect(winners.size).to eq(1)
+      expect(models::Exposure.pluck(:unit_key, :value)).to eq([ [ "7", winners.first["7"] ] ])
+      expect(counts).to eq("1" => { winners.first["7"] => 1 })
+    end
+
+    it "serves every asker the same variant, with one fresh claim" do
+      warm!
+      served = race(4) { StandardFlags.evaluate(:home_hero, for: for_account(9)) }
+      expect(served.map(&:value).uniq).to eq([ hashed(9) ])
+      expect(served.map(&:exposure).tally).to eq(fresh: 1, existing: 3)
+      expect(models::Exposure.count).to eq(1)
+      expect(counts).to eq("1" => { hashed(9) => 1 })
+    end
+
+    it "serves a loser the winner's recorded variant" do
+      warm!
+      winner = (%w[control savings privacy] - [ hashed(5) ]).first
+      allow(StandardFlags::Runtime).to receive(:exposures_of).and_return([])
+      models::Exposure.create!(rule_id: models::Rule.pick(:id), epoch: 1, unit: "account", unit_key: "5", value: winner, exposed_at: Time.now)
+      expect(StandardFlags.evaluate(:home_hero, for: for_account(5))).to have_attributes(value: winner, exposure: :existing)
+      expect(models::Exposure.count).to eq(1)
+    end
+  end
+
+  describe "transactions", registry: registry do
+    before { rule!(:home_hero, variant_weights: weights) }
+
+    it "claims inside the host's transaction, rolling back with it" do
+      warm!
+      models::Record.transaction do
+        expect(StandardFlags.evaluate(:home_hero, for: for_account(1)).exposure).to eq(:fresh)
+        raise ActiveRecord::Rollback
+      end
+      expect(models::Exposure.count).to eq(0)
+      expect(counts).to eq({})
+    end
+
+    it "rolls back only its savepoint when the claim fails, leaving the host's transaction usable" do
+      models::Record.transaction do
+        expect do
+          store.claim_exposures(rule_id: -1, epoch: 1, unit: :account, entries: [ [ "1", "control" ] ], replace: false)
+        end.to raise_error(StandardFlags::Runtime::StoreError, "exposure write failed: ActiveRecord::InvalidForeignKey")
+        expect(models::Rule.count).to eq(1)
+      end
+    end
+  end
+
+  describe "counts, reconcile and purge", registry: registry do
+    it "moves a non-sticky unit's count when its value changes" do
+      rule!(:logged_checkout, percentage_bps: 0)
+      warm!
+      StandardFlags.evaluate(:logged_checkout, for: for_account(1))
+      expect(counts(:logged_checkout)).to eq("1" => { "off" => 1 })
+      models::Rule.where(key: "logged_checkout").update_all(percentage_bps: 10_000)
+      models::State.update_all("revision = revision + 1")
+      StandardFlags::Runtime.expire!
+      expect(StandardFlags.evaluate(:logged_checkout, for: for_account(1))).to have_attributes(value: true, exposure: :fresh)
+      expect(StandardFlags.evaluate(:logged_checkout, for: for_account(1)).exposure).to eq(:existing)
+      expect(counts(:logged_checkout)).to eq("1" => { "off" => 0, "on" => 1 })
+      expect(models::Exposure.pluck(:value)).to eq(%w[on])
+    end
+
+    it "reconciles counts that drifted, per epoch, and reads them back" do
+      rule = rule!(:home_hero, variant_weights: weights)
+      rule!(:strict_gates)
+      [ [ "1", "savings", 1 ], [ "2", "savings", 1 ], [ "1", "control", 2 ] ].each do |key, value, epoch|
+        models::Exposure.create!(rule_id: rule.id, epoch: epoch, unit: "account", unit_key: key, value: value, exposed_at: Time.now)
+      end
+      models::Rule.where(id: rule.id).update_all(exposure_counts: { "1" => { "savings" => 5 } })
+      expect(StandardFlags::Runtime.reconcile_exposures!).to eq(
+        [ [ :home_hero, { "1" => { "savings" => 5 } }, { "1" => { "savings" => 2 }, "2" => { "control" => 1 } } ] ]
+      )
+      expect(StandardFlags::Runtime.reconcile_exposures!([ :home_hero ])).to eq([])
+      expect(store.exposure_counts(%w[home_hero strict_gates]))
+        .to eq(home_hero: { "1" => { "savings" => 2 }, "2" => { "control" => 1 } }, strict_gates: {})
+    end
+
+    it "purges a stopped rule's old exposures, never a running rule's, and recounts" do
+      running = rule!(:home_hero, variant_weights: weights)
+      stopped = rule!(:logged_checkout, status: "stopped", stop_value: "on")
+      old = Time.now.utc - (10 * 86_400)
+      [ [ running, "1", old ], [ stopped, "1", old ], [ stopped, "2", Time.now.utc ] ].each do |owner, key, at|
+        models::Exposure.create!(rule_id: owner.id, epoch: 1, unit: "account", unit_key: key, value: "on", exposed_at: at)
+      end
+      StandardFlags.config.exposure_retention = 86_400
+      expect(StandardFlags::Runtime.purge_exposures!).to eq(logged_checkout: 1)
+      expect(models::Exposure.where(rule_id: running.id).count).to eq(1)
+      expect(counts(:logged_checkout)).to eq("1" => { "on" => 1 })
+      expect(store.purge_exposures(home_hero: Time.now.utc)).to eq({})
+    end
+  end
+
+  describe "privacy", registry: registry do
+    it "binds unit keys under the filtered name and never puts them in SQL text" do
+      rule!(:home_hero, variant_weights: weights)
+      warm!
+      payloads = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| payloads << payload }
+      StandardFlags.variant(:home_hero, for: for_account("8675309"))
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+      exposure_sql = payloads.select { |p| p[:name] != "SCHEMA" && p[:sql].include?("standard_flags_exposures") }
+      expect(exposure_sql.size).to eq(2)
+      expect(exposure_sql.map { |p| p[:sql] }).to all(satisfy { |sql| !sql.include?("8675309") })
+      key_binds = exposure_sql.flat_map { |p| p[:binds] }.select { |b| b.respond_to?(:value) && b.value == "8675309" }
+      expect(key_binds.map(&:name).uniq).to eq([ "unit_key" ])
+      expect(models::Exposure.first.inspect).to include("unit_key: [FILTERED]")
+    end
+  end
+
+  describe "an app that hasn't run the exposures migration", registry: registry do
+    after do
+      models::Rule.reset_column_information
+      models::Exposure.reset_column_information
+    end
+
+    # Inside the example's transaction, so the rollback restores them.
+    def drop_exposure_schema!
+      connection = models::Record.connection
+      connection.drop_table(:standard_flags_exposures)
+      connection.remove_column(:standard_flags_rules, :exposure_epoch)
+      connection.remove_column(:standard_flags_rules, :exposure_counts)
+      models::Rule.reset_column_information
+    end
+
+    it "answers that there is no ledger when the check can't reach the database" do
+      broken = StandardFlags::Runtime::ActiveRecordStore.new
+      allow(models::Record).to receive(:with_connection).and_raise(ActiveRecord::ConnectionNotEstablished)
+      expect(broken.exposures?).to be(false)
+    end
+
+    it "keeps serving experiments by hash, records nothing, and warns" do
+      models::Record.transaction do
+        rule!(:home_hero, variant_weights: weights)
+        drop_exposure_schema!
+        old = StandardFlags::Runtime::ActiveRecordStore.new
+        StandardFlags.config.runtime_store = old
+        expect(old.exposures?).to be(false)
+        expect(StandardFlags::Runtime.status[:warnings]).to include(a_string_including("standard_flags_exposures is missing"))
+        expect(StandardFlags.evaluate(:home_hero, for: for_account(1))).to have_attributes(value: hashed(1), exposure: nil)
+        expect(old.load.rules.first.exposure_epoch).to eq(1)
+        result = StandardFlags::Operations::Ramp.call(:home_hero, bps: 5_000, actor: StandardFlags::Actor.system("spec"), reason: "spec")
+        expect(result).to be_success
+        raise ActiveRecord::Rollback
+      end
+    end
+  end
+end

@@ -15,7 +15,7 @@ module StandardFlags
     module_function
 
     def build(registry, audience, context)
-      reader = Reader.new(registry, context)
+      reader = Reader.new(registry, context, expose: false)
       registry.wires(audience).to_h do |wire, definition|
         [ wire, wire_value(definition, reader.evaluate(definition.key)) ]
       end

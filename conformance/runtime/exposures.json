@@ -1,0 +1,707 @@
+{
+  "description": "Exposures: experiments record the unit their split decides and serve that value again before hashing (sticky); flags declared log_exposure record what their split serves, replacing a unit's row when it changes. Cases add exposures (ledger rows; epoch defaults to the rule's exposure_epoch, 1), an optional read (evaluate, the default, or peek), expected.exposure (fresh, existing or null) and expected_exposures (the flag's rows afterwards). Only asking writes: peek, ENV pins, stopped, paused and draft rules, memberships and missing unit keys never do. Hashed values come from bucket_vectors.json's v2 function and bucket_layouts.json's layout.",
+  "suite": "runtime",
+  "scope": "server",
+  "registry": {
+    "units": [
+      "account"
+    ],
+    "flags": [
+      {
+        "kind": "experiment",
+        "key": "home_hero",
+        "owner": "growth",
+        "variants": [
+          "control",
+          "savings",
+          "privacy"
+        ],
+        "unit": "account"
+      },
+      {
+        "kind": "experiment",
+        "key": "checkout_copy",
+        "owner": "growth",
+        "variants": [
+          "control",
+          "savings",
+          "privacy"
+        ],
+        "unit": "account",
+        "sticky": false
+      },
+      {
+        "kind": "flag",
+        "key": "new_checkout",
+        "owner": "payments",
+        "remove_by": "2027-01-01",
+        "final": true,
+        "unit": "account",
+        "log_exposure": true
+      },
+      {
+        "kind": "flag",
+        "key": "quiet_checkout",
+        "owner": "payments",
+        "remove_by": "2027-01-01",
+        "final": true,
+        "unit": "account"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a fresh unit is hashed and its exposure claimed (acct_4 -> privacy)",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "privacy",
+        "variant": "privacy",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": "fresh"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "privacy",
+          "epoch": 1
+        }
+      ]
+    },
+    {
+      "name": "an exposed unit keeps its recorded variant over the hash",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "exposures": [
+        {
+          "rule": "home_hero",
+          "unit": "account",
+          "unit_key": "acct_4",
+          "value": "control"
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": "existing"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "control",
+          "epoch": 1
+        }
+      ]
+    },
+    {
+      "name": "an exposed unit stays in after the percentage is ramped to 0",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_5"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "percentage_bps": 0,
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "exposures": [
+        {
+          "rule": "home_hero",
+          "unit": "account",
+          "unit_key": "acct_5",
+          "value": "privacy"
+        }
+      ],
+      "expected": {
+        "value": "privacy",
+        "variant": "privacy",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": "existing"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_5",
+          "value": "privacy",
+          "epoch": 1
+        }
+      ]
+    },
+    {
+      "name": "a unit outside an experiment's percentage is not exposed",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_5"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "percentage_bps": 0,
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "DEFAULT",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "an exposure from an earlier epoch is ignored and a new one claimed",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "exposure_epoch": 2,
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "exposures": [
+        {
+          "rule": "home_hero",
+          "unit": "account",
+          "unit_key": "acct_4",
+          "value": "control",
+          "epoch": 1
+        }
+      ],
+      "expected": {
+        "value": "privacy",
+        "variant": "privacy",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": "fresh"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "control",
+          "epoch": 1
+        },
+        {
+          "unit_key": "acct_4",
+          "value": "privacy",
+          "epoch": 2
+        }
+      ]
+    },
+    {
+      "name": "peek serves the recorded variant and writes nothing",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "read": "peek",
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "exposures": [
+        {
+          "rule": "home_hero",
+          "unit": "account",
+          "unit_key": "acct_4",
+          "value": "control"
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": null
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "control",
+          "epoch": 1
+        }
+      ]
+    },
+    {
+      "name": "peek on a fresh unit writes nothing",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_5"
+        }
+      },
+      "read": "peek",
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "savings",
+        "variant": "savings",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "an ENV pin serves its variant and writes nothing",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "env_vars": {
+        "STANDARD_FLAGS_HOME_HERO": "savings"
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "savings",
+        "variant": "savings",
+        "reason": "ENV_PIN",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a stopped experiment serves its stop value and writes nothing",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "stopped",
+          "stop_value": "savings",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "savings",
+        "variant": "savings",
+        "reason": "STATIC",
+        "rule_id": "stopped",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a paused experiment serves the code default and writes nothing",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "paused",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "DEFAULT",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a draft experiment serves the code default and writes nothing",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "draft",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "DEFAULT",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a direct member is served its value and writes nothing",
+      "flag": "home_hero",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "memberships": [
+        {
+          "rule": "home_hero",
+          "unit": "account",
+          "unit_key": "acct_4",
+          "value": "privacy"
+        }
+      ],
+      "expected": {
+        "value": "privacy",
+        "variant": "privacy",
+        "reason": "TARGETING_MATCH",
+        "rule_id": "allow",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a missing unit key with a split giving one variant all the weight serves it, unexposed",
+      "flag": "home_hero",
+      "environment": "production",
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 0,
+            "savings": 10000,
+            "privacy": 0
+          }
+        }
+      ],
+      "expected": {
+        "value": "savings",
+        "variant": "savings",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a missing unit key with a mixed split serves the code default, TARGETING_KEY_MISSING",
+      "flag": "home_hero",
+      "environment": "production",
+      "rules": [
+        {
+          "key": "home_hero",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "expected": {
+        "value": "control",
+        "variant": "control",
+        "reason": "ERROR",
+        "error_code": "TARGETING_KEY_MISSING",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "a log_exposure flag records a unit outside its percentage with the value it is served",
+      "flag": "new_checkout",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "new_checkout",
+          "status": "running",
+          "percentage_bps": 0
+        }
+      ],
+      "expected": {
+        "value": false,
+        "variant": "off",
+        "reason": "DEFAULT",
+        "exposure": "fresh"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "off",
+          "epoch": 1
+        }
+      ]
+    },
+    {
+      "name": "a log_exposure flag replaces a unit's row when its value changes",
+      "flag": "new_checkout",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "new_checkout",
+          "status": "running",
+          "percentage_bps": 10000
+        }
+      ],
+      "exposures": [
+        {
+          "rule": "new_checkout",
+          "unit": "account",
+          "unit_key": "acct_4",
+          "value": "off"
+        }
+      ],
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "SPLIT",
+        "rule_id": "percentage",
+        "exposure": "fresh"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "on",
+          "epoch": 1
+        }
+      ]
+    },
+    {
+      "name": "a log_exposure flag writes nothing when the value is unchanged",
+      "flag": "new_checkout",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "new_checkout",
+          "status": "running",
+          "percentage_bps": 10000
+        }
+      ],
+      "exposures": [
+        {
+          "rule": "new_checkout",
+          "unit": "account",
+          "unit_key": "acct_4",
+          "value": "on"
+        }
+      ],
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "SPLIT",
+        "rule_id": "percentage",
+        "exposure": "existing"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "on",
+          "epoch": 1
+        }
+      ]
+    },
+    {
+      "name": "a flag without log_exposure writes nothing",
+      "flag": "quiet_checkout",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "quiet_checkout",
+          "status": "running",
+          "percentage_bps": 10000
+        }
+      ],
+      "expected": {
+        "value": true,
+        "variant": "on",
+        "reason": "SPLIT",
+        "rule_id": "percentage",
+        "exposure": null
+      },
+      "expected_exposures": []
+    },
+    {
+      "name": "an experiment declared sticky: false re-hashes an exposed unit and replaces its row (acct_4 -> savings)",
+      "flag": "checkout_copy",
+      "environment": "production",
+      "context": {
+        "units": {
+          "account": "acct_4"
+        }
+      },
+      "rules": [
+        {
+          "key": "checkout_copy",
+          "status": "running",
+          "variant_weights": {
+            "control": 3400,
+            "savings": 3300,
+            "privacy": 3300
+          }
+        }
+      ],
+      "exposures": [
+        {
+          "rule": "checkout_copy",
+          "unit": "account",
+          "unit_key": "acct_4",
+          "value": "control"
+        }
+      ],
+      "expected": {
+        "value": "savings",
+        "variant": "savings",
+        "reason": "SPLIT",
+        "rule_id": "variants",
+        "exposure": "fresh"
+      },
+      "expected_exposures": [
+        {
+          "unit_key": "acct_4",
+          "value": "savings",
+          "epoch": 1
+        }
+      ]
+    }
+  ]
+}

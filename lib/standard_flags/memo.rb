@@ -43,6 +43,20 @@ module StandardFlags
         store&.clear
       end
 
+      # Runs the block inside a unit of work: the current one, or one opened
+      # for the block and closed after it (a batch read outside a request or
+      # job).
+      def open
+        return yield if active?
+
+        start!
+        begin
+          yield
+        ensure
+          stop!
+        end
+      end
+
       def fetch(key)
         memo = store
         return yield unless memo

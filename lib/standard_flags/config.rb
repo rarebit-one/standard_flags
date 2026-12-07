@@ -104,6 +104,11 @@ module StandardFlags
     # Seconds a removed or expired membership is kept (so it can be
     # restored) before `flags:purge` / StandardFlags::PurgeJob deletes it.
     attr_accessor :membership_retention
+    # How long exposures are kept: nil (the default) keeps them; seconds, or
+    # `call(key)` returning seconds (or nil to keep that flag's), deletes
+    # older ones through `flags:exposures:purge` and PurgeJob. A running
+    # rule's exposures are never purged, whatever this says.
+    attr_reader :exposure_retention
     # Whether each process records which flags it evaluated, writing
     # standard_flags_rules.last_evaluated_at for `flags:stale`, and at most
     # how often (seconds) it writes.
@@ -161,6 +166,7 @@ module StandardFlags
       @max_cohorts_per_rule = 20
       @max_conditions_bytes = 64 * 1024
       @membership_retention = 90 * 86_400
+      @exposure_retention = nil
       @track_evaluations = true
       @evaluation_tracking_interval = 3_600
       @track_compat = false
@@ -209,6 +215,14 @@ module StandardFlags
       raise ArgumentError, "rule_filter must respond to call(rule, definition)" unless filter.nil? || filter.respond_to?(:call)
 
       @rule_filter = filter
+    end
+
+    def exposure_retention=(retention)
+      unless retention.nil? || retention.respond_to?(:call) || (retention.is_a?(Numeric) && !retention.negative?)
+        raise ArgumentError, "exposure_retention must be nil, seconds, or respond to call(key)"
+      end
+
+      @exposure_retention = retention
     end
 
     def actor_resolver=(resolver)

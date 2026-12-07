@@ -45,6 +45,11 @@ module StandardFlags
           [ :debug, "ignored #{payload[:header]}: not a valid client #{payload[:field]}" ]
         when "public_targeting"
           [ :warn, Runtime.public_targeting_message(payload) ]
+        when "exposure"
+          [ :debug, "exposure of :#{payload[:key]} (#{payload[:unit]}) to #{payload[:value].inspect} in epoch #{payload[:epoch]}" ]
+        when "exposures_reconciled" then [ :info, "reconciled exposure counts (#{payload[:rules]} rules corrected)" ]
+        when "exposures_purged"
+          [ :info, "purged #{payload[:deleted]} exposures past config.exposure_retention (#{payload[:rules]} rules)" ]
         when "targeting_key_missing"
           [ :debug, "runtime rule for :#{payload[:key]} needs a :#{payload[:unit]} key and the context has none" ]
         end

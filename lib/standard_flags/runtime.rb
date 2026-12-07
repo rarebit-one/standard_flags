@@ -25,6 +25,18 @@ module StandardFlags
 
     MEMBERSHIPS_MEMO = :standard_flags_runtime_memberships
     SNAPSHOT_MEMO = :standard_flags_runtime_snapshot
+    EXPOSURES_MEMO = :standard_flags_runtime_exposures
+
+    # What a running rule's split leaves for the exposure ledger: the rule
+    # and epoch, the unit key, the value served (nil until the evaluator
+    # fills in what was served outside the percentage), whether the flag is
+    # sticky, and whether the ledger already held this exposure.
+    Candidate = Data.define(:rule_id, :key, :epoch, :unit, :unit_key, :value, :sticky, :existing) do
+      def inspect
+        "#<StandardFlags::Runtime::Candidate key=:#{key} unit=#{unit} epoch=#{epoch} value=#{value.inspect}>"
+      end
+      alias_method :to_s, :inspect
+    end
 
     # What `memberships` returns, and memoises for the rest of the unit of
     # work, when the lookup failed.
@@ -152,6 +164,103 @@ module StandardFlags
         end
       end
 
+      # Whether the store keeps the exposure ledger. Never raises.
+      def exposures?
+        enabled? && store.exposures?
+      rescue StandardError
+        false
+      end
+
+      # Ids of the running rules whose flags log exposures for `unit`: what
+      # one exposure read covers.
+      def exposure_rule_ids(registry, unit)
+        snapshot.rules.each_value.filter_map do |rule|
+          definition = registry[rule.key]
+          rule.id if rule.running? && !rule.id.nil? && definition&.logs_exposures? && definition.unit == unit
+        end
+      end
+
+      # The unit's exposure on `rule` in its current epoch, nil, or
+      # LOOKUP_FAILED. One store read per unit key per unit of work covers
+      # every rule that logs exposures for the unit (memoised, like
+      # memberships); a failed read is reported once.
+      def exposure(registry, unit, unit_key, rule)
+        found = exposures_of(registry, unit, unit_key)
+        return found if found.equal?(LOOKUP_FAILED)
+
+        found.find { |exposure| exposure.rule_id == rule.id && exposure.epoch == rule.exposure_epoch }
+      end
+
+      def exposures_of(registry, unit, unit_key)
+        Memo.fetch([ EXPOSURES_MEMO, unit, unit_key ]) do
+          ids = exposure_rule_ids(registry, unit)
+          ids.empty? ? [].freeze : store.exposures(unit, [ unit_key ], ids).freeze
+        rescue StandardError => e
+          read_failed(:exposures, e)
+          LOOKUP_FAILED
+        end
+      end
+
+      # Fills the exposure memo for many unit keys of one unit with a single
+      # read (StandardFlags.variants). Never raises; returns the number of
+      # keys read.
+      def preload_exposures(registry, unit, unit_keys)
+        return 0 unless exposures? && Memo.active?
+
+        keys = unit_keys.uniq.reject { |key| Memo.key?([ EXPOSURES_MEMO, unit, key ]) }
+        ids = exposure_rule_ids(registry, unit)
+        return 0 if keys.empty? || ids.empty?
+
+        found = store.exposures(unit, keys, ids).group_by(&:unit_key)
+        keys.each { |key| Memo.write([ EXPOSURES_MEMO, unit, key ], (found[key] || []).freeze) }
+        keys.size
+      rescue StandardError => e
+        read_failed(:exposures, e)
+        0
+      end
+
+      # Puts a claimed exposure into the unit's memoised list, so later
+      # reads in the unit of work see it without a query.
+      def remember_exposure(exposure)
+        memo_key = [ EXPOSURES_MEMO, exposure.unit.to_sym, exposure.unit_key ]
+        return unless Memo.key?(memo_key)
+
+        current = Memo.fetch(memo_key) { [] }
+        return if current.equal?(LOOKUP_FAILED)
+
+        kept = current.reject { |e| e.rule_id == exposure.rule_id && e.epoch == exposure.epoch }
+        Memo.write(memo_key, (kept + [ exposure ]).freeze)
+      end
+
+      # Rebuilds the exposure counts of those flags' rules (every rule when
+      # nil) from the ledger. Returns `[[key, before, after], ...]` for the
+      # rules whose counts were wrong. Run by `flags:exposures:reconcile`.
+      def reconcile_exposures!(keys = nil)
+        changed = store.reconcile_exposures(keys&.map(&:to_s))
+        Reporting.instrument(:exposures_reconciled, rules: changed.size)
+        changed
+      end
+
+      # Deletes exposures older than `config.exposure_retention` allows, for
+      # rules that aren't running: a running rule's exposures are never
+      # purged, whatever the policy says, since purging them would re-roll
+      # its units. Returns `{ key => deleted }`; empty when no retention is
+      # configured. Run by `flags:exposures:purge` and PurgeJob.
+      def purge_exposures!(now: Time.now.utc)
+        retention = StandardFlags.config.exposure_retention
+        return {} if retention.nil? || !exposures?
+
+        cutoffs = store.load.rules.each_with_object({}) do |rule, found|
+          next if rule.running?
+
+          seconds = retention.respond_to?(:call) ? retention.call(rule.key) : retention
+          found[rule.key] = now - seconds if seconds
+        end
+        deleted = cutoffs.empty? ? {} : store.purge_exposures(cutoffs)
+        Reporting.instrument(:exposures_purged, rules: deleted.size, deleted: deleted.values.sum)
+        deleted
+      end
+
       # Fills the memo for many units of one kind with a single read, so a
       # loop over records doesn't run one membership query per record.
       # Returns the number of keys read (0 when nothing needed reading).
@@ -180,7 +289,8 @@ module StandardFlags
           store: store.class.name,
           ready: readiness == true,
           unreachable: (readiness unless readiness == true || readiness == false),
-          warnings: store_warnings + public_targeting(registry, snapshot).map { |found| public_targeting_message(found) } +
+          warnings: store_warnings + ledger_warnings(registry) +
+                    public_targeting(registry, snapshot).map { |found| public_targeting_message(found) } +
                     snapshot.dropped.sort.map { |key, reason| RuleFilter.message(key, reason) } +
                     snapshot.filter_failed.sort.map { |key, reason| RuleFilter.kept_message(key, reason) } +
                     shadowed(registry, snapshot).map { |key| shadowed_message(key) },
@@ -343,10 +453,12 @@ module StandardFlags
         0
       end
 
-      # Reports a failed read once per kind and error class. A store's own
-      # StoreError is already free of unit keys; anything else (a host
-      # `key:` lambda, say) is reported by class only, since its message
-      # could quote one.
+      public
+
+      # Reports a failed read (or exposure write) once per kind and error
+      # class. A store's own StoreError is already free of unit keys;
+      # anything else (a host `key:` lambda, say) is reported by class
+      # only, since its message could quote one.
       def read_failed(kind, error)
         name = (error.cause_class if error.is_a?(StoreError)) || error.class.name
         Reporting.once(:runtime_read, kind, name) do
@@ -355,10 +467,20 @@ module StandardFlags
         end
       end
 
+      private
+
       def store_warnings
         Array(store.warnings)
       rescue StandardError
         []
+      end
+
+      # Only for an app that declares flags which log exposures.
+      def ledger_warnings(registry)
+        return [] if exposures? || registry.keys.none? { |key| registry[key].logs_exposures? }
+
+        [ "the store keeps no exposure ledger (for the ActiveRecord store, standard_flags_exposures is missing), " \
+          "so experiments are not sticky and record no exposures; run bin/rails g standard_flags:migrations and migrate" ]
       end
 
       def targeted?(rule)

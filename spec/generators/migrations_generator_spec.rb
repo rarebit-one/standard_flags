@@ -120,6 +120,42 @@ RSpec.describe StandardFlags::Generators::MigrationsGenerator, type: :generator 
     end
   end
 
+  describe "the exposures migration" do
+    def exposure_migrations
+      Dir[File.join(destination_root, "db/migrate/*_create_standard_flags_exposures.rb")]
+    end
+
+    it "is written after the runtime-rule tables" do
+      quietly { described_class.start([], destination_root: destination_root) }
+      expect(exposure_migrations.size).to eq(1)
+      expect(File.basename(exposure_migrations.first) > File.basename(migrations.first)).to be(true)
+    end
+
+    it "adds the ledger and the rule's epoch and counts" do
+      quietly { described_class.start([], destination_root: destination_root) }
+      content = File.read(exposure_migrations.first)
+      expect(content).to include("class CreateStandardFlagsExposures < ActiveRecord::Migration[")
+      expect(content.scan(/create_table :(\w+)/).flatten).to eq(%w[standard_flags_exposures])
+      expect(content).to include("add_column :standard_flags_rules, :exposure_epoch, :integer, null: false, default: 1")
+      expect(content).to include("t.index %i[rule_id epoch unit_key], unique: true")
+      expect(content).to include("type: :bigint, null: false")
+    end
+
+    it "is the only one added for an app that ran the earlier two" do
+      allow(described_class).to receive(:table_present?) { |table| table != "standard_flags_exposures" }
+      output = quietly { described_class.start([], destination_root: destination_root) }
+      expect(output).to include("standard_flags_compat_stats already exists in the database")
+      expect([ migrations.size, exposure_migrations.size ]).to eq([ 0, 1 ])
+    end
+
+    it "uses UUID keys when the app generates them" do
+      with_primary_key_type(:uuid) { quietly { described_class.start([], destination_root: destination_root) } }
+      content = File.read(exposure_migrations.first)
+      expect(content).to include("create_table :standard_flags_exposures, id: :uuid do |t|")
+      expect(content).to include("type: :uuid, null: false")
+    end
+  end
+
   describe "standard_flags:install --runtime" do
     it "also writes the migration" do
       output = quietly { StandardFlags::Generators::InstallGenerator.start([ "--runtime" ], destination_root: destination_root) }

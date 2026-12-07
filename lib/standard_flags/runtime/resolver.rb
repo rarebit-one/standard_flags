@@ -27,8 +27,24 @@ module StandardFlags
     #      (a hash_version 1 rule can't have both: it fails the flag);
     #   6. `fallthrough_value` (TARGETING_MATCH, "fallthrough"), else nil.
     #
+    # Exposures (StandardFlags::Exposures): before step 5 hashes a unit, a
+    # sticky flag (an experiment) reads the unit's exposure in the rule's
+    # current epoch and, when there is one, serves its value (SPLIT, with
+    # the rule_id the split would have), so ramps and weight changes never
+    # move an exposed unit; a failed read serves the fail value. A unit the
+    # split decides leaves a Candidate on the request's trail for the
+    # evaluator to claim when the value is asked for. Flags that log
+    # exposures without being sticky also leave one for a unit outside the
+    # percentage, recording what it is served instead. Stopped, paused and
+    # draft rules, static rules, memberships, cohorts, segments and a
+    # missing unit key leave none.
+    #
     # A rule that needs the unit when the context has no key for it returns
-    # the fallthrough (or the code default) with TARGETING_KEY_MISSING. A
+    # the fallthrough (or the code default) with TARGETING_KEY_MISSING,
+    # unless its split is certain without one: variant weights that give
+    # one value all 10,000 (and no percentage short of 10,000) serve that
+    # value to every unit, so a context without a key gets it too (SPLIT,
+    # "variants"), recording no exposure. A
     # stored value or shape the flag can't take fails only this flag (its
     # fail value, PARSE_ERROR), reported once. A kill switch served false
     # reads as KILL_SWITCH.
@@ -40,6 +56,8 @@ module StandardFlags
     class Resolver
       # A stored rule this flag can't serve. Internal; reported as RuleInvalid.
       class Invalid < StandardError; end
+      # The unit's exposure couldn't be read (already reported). Internal.
+      class ExposureLookupFailed < StandardError; end
 
       def call(request)
         static = request.registry.static_rule(request.definition.key)
@@ -55,6 +73,9 @@ module StandardFlags
         Decision.new(request, rule, snapshot).call
       rescue Invalid => e
         invalid(request.definition, e)
+      rescue ExposureLookupFailed
+        definition = request.definition
+        Evaluation.build(definition, definition.fail_value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL)
       end
 
       private
@@ -201,10 +222,50 @@ module StandardFlags
           # Version 1 hashes both decisions the same way, so the variant
           # pick would only see buckets below the percentage.
           raise Invalid, "has both percentage_bps and variant weights under hash_version 1" if bps && rule.weights.any? && rule.hash_version == 1
-          return if bps && bucket("rollout", key) >= bps
-          return variants(key) if rule.weights.any?
 
-          serve(rule.rollout_value || default_rollout_value, "rollout_value", Reason::SPLIT, "percentage")
+          exposed = sticky_exposure(key)
+          return exposed if exposed
+
+          if bps && bucket("rollout", key) >= bps
+            # Outside the percentage: a sticky flag records nothing (the unit
+            # isn't in the split); one that only logs records what it is
+            # served instead, once the evaluator knows.
+            note_exposure(key, nil) unless definition.sticky?
+            return
+          end
+
+          evaluation = rule.weights.any? ? variants(key) : serve(rule.rollout_value || default_rollout_value, "rollout_value", Reason::SPLIT, "percentage")
+          note_exposure(key, Runtime.wire(evaluation.value))
+          evaluation
+        end
+
+        # The unit's standing exposure on a sticky flag, served as the split
+        # would have served it; nil when there is none (or the flag isn't
+        # sticky, or nothing records exposures here).
+        def sticky_exposure(key)
+          return unless definition.sticky? && records_exposures?
+
+          found = Runtime.exposure(@request.registry, definition.unit, key, rule)
+          raise ExposureLookupFailed if found.equal?(LOOKUP_FAILED)
+          return unless found
+
+          value = cast(found.value, "an exposure")
+          note_exposure(key, found.value, existing: true)
+          build(value, Reason::SPLIT, rule.weights.any? ? "variants" : "percentage")
+        end
+
+        # A stored rule of a flag that logs exposures, on a store that keeps
+        # them. Static rules (no id) never do.
+        def records_exposures?
+          definition.logs_exposures? && !rule.id.nil? && Runtime.exposures?
+        end
+
+        def note_exposure(key, value, existing: false)
+          trail = @request.trail
+          return unless trail && records_exposures?
+
+          trail.candidate = Candidate.new(rule_id: rule.id, key: definition.key, epoch: rule.exposure_epoch, unit: definition.unit,
+                                          unit_key: key, value: value, sticky: definition.sticky?, existing: existing)
         end
 
         # Booleans roll out to "on"; other kinds must name the value.
@@ -213,13 +274,27 @@ module StandardFlags
         end
 
         def variants(key)
+          value = Bucket.layout(bucket("variant", key), checked_weights, definition.allowed_values)
+          build(value, Reason::SPLIT, "variants")
+        end
+
+        def checked_weights
           weights = rule.weights.to_h { |variant, weight| [ cast(variant, "variant weights"), weight ] }
           unless weights.values.all?(Integer) && weights.values.all? { |w| w >= 0 } && weights.values.sum == Bucket::BUCKETS
             raise Invalid, "has variant weights that don't sum to #{Bucket::BUCKETS}"
           end
 
-          value = Bucket.layout(bucket("variant", key), weights, definition.allowed_values)
-          build(value, Reason::SPLIT, "variants")
+          weights
+        end
+
+        # The value a split serves every unit, whatever its key: weights
+        # that give one value all 10,000, with no percentage (or 10,000).
+        def certain_split
+          bps = rule.percentage_bps
+          return unless rule.weights.any? && (bps.nil? || (bps == Bucket::BUCKETS && rule.hash_version != 1)) && client_conditions_met?
+
+          value, = checked_weights.find { |_, weight| weight == Bucket::BUCKETS }
+          build(value, Reason::SPLIT, "variants") unless value.nil?
         end
 
         def bucket(decision, key)
@@ -237,6 +312,9 @@ module StandardFlags
         end
 
         def missing_unit
+          certain = certain_split
+          return certain if certain
+
           Reporting.instrument(:targeting_key_missing, key: definition.key, unit: definition.unit)
           if rule.fallthrough_value
             value = cast(rule.fallthrough_value, "fallthrough_value")
