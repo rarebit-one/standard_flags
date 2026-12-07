@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Payload and OFREP builds (`StandardFlags.payload`, `Delivery`) read
   through `Reader.new(..., expose: false)`, so building a client's flags
   never records an exposure.
+- `OFREP::Request` and `Operations::Restore::Plan` no longer print unit
+  keys through `inspect`, `to_s` or `pp`: the request shows whether it has
+  a targeting key, and the plan counts the keys it would remove and add.
 
 ## [0.5.0] - 2026-12-07
 

@@ -56,9 +56,27 @@ module StandardFlags
           new(changes: [], attributes: {}, remove: [], add: [])
         end
 
+        # `remove` and `add` list unit keys: inspect, to_s and pp count them
+        # instead.
+        def inspect
+          "#<StandardFlags::Operations::Restore::Plan changes=#{changes.inspect} attributes=#{attributes.inspect} " \
+            "remove=#{key_count(remove)} key(s) add=#{key_count(add)} key(s)>"
+        end
+        alias_method :to_s, :inspect
+
+        def pretty_print(q)
+          q.text(inspect)
+        end
+
         def +(other)
           Plan.new(changes: changes + other.changes, attributes: attributes.merge(other.attributes),
                    remove: remove + other.remove, add: add + other.add)
+        end
+
+        private
+
+        def key_count(groups)
+          groups.sum { |group| Array(group[:keys]).size }
         end
       end
 

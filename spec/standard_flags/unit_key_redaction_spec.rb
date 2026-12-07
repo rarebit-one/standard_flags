@@ -27,6 +27,20 @@ RSpec.describe "unit key redaction", registry: RuntimeHelpers::REGISTRY do
     end
   end
 
+  it "keeps the key out of an OFREP request and a restore plan" do
+    request = StandardFlags::OFREP::Request.new(client: StandardFlags::Client.empty, targeting_key: secret)
+    plan = StandardFlags::Operations::Restore::Plan.new(changes: [ "members +1 (account)" ], attributes: { status: "running" },
+                                                        remove: [ { unit: :account, keys: [ secret ] } ],
+                                                        add: [ { unit: :account, keys: [ secret, "+15550100002" ], value: "on", expires_at: nil } ])
+    [ request, plan ].each do |object|
+      expect(printed(object)).not_to include(secret), "#{object.class} leaks the unit key"
+    end
+    expect(request.inspect).to include("targeting_key=[FILTERED]")
+    expect(request.with(targeting_key: nil).inspect).to include("targeting_key=nil")
+    expect(plan.inspect).to include("remove=1 key(s) add=2 key(s)", "members +1 (account)")
+    expect(request.targeting_key).to eq(secret) # still there to read
+  end
+
   it "keeps the key out of the unit of work's memo" do
     with_rule(:home_hero, variants: { "control" => 3_400, "savings" => 3_300, "privacy" => 3_300 })
     Rails.application.executor.wrap do
