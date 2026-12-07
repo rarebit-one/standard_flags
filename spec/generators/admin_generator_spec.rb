@@ -132,6 +132,16 @@ RSpec.describe StandardFlags::Generators::AdminGenerator, type: :generator do
                     "suppressed", "expected_revision", "Sample ratio check")
     end
 
+    # Inertia keeps a page's component state across the redirect after a
+    # successful POST, so a form holding useForm's first expected_revision
+    # would send a stale one next time; keyed on the revision, both forms
+    # start again from the new one.
+    it "remounts the experiment page's forms when the rule's revision moves" do
+      generate
+      expect(read("app/javascript/pages/standard_flags/experiment.tsx"))
+        .to include("<WeightsForm key={`weights-${revision}`}", "<RestartForm key={`restart-${revision}`}")
+    end
+
     it "takes a path, a base controller, a controller name and a pages path" do
       generate("--path=/ops/feature-flags/", "--base-controller=Ops::BaseController", "--pages-path=app/frontend/pages")
       expect(read("app/controllers/ops/feature_flags_controller.rb")).to include("class Ops::FeatureFlagsController < Ops::BaseController",

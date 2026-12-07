@@ -56,7 +56,9 @@ function CountsTable({ values, counts }: { readonly values: ReadonlyArray<string
 }
 
 // Changes the split, keeping its variants. The page's revision is sent, so
-// a change made meanwhile is refused rather than overwritten.
+// a change made meanwhile is refused rather than overwritten. Inertia keeps
+// component state across the redirect after a POST, so the page keys both
+// forms on the revision: a change remounts them with the new one.
 function WeightsForm({ action, weights, revision }: { readonly action: string; readonly weights: Readonly<Record<string, number>>; readonly revision: number | null }) {
   const initial: Record<string, string> = { reason: "", expected_revision: revision === null ? "" : String(revision) };
   Object.entries(weights).forEach(([variant, bps]) => {
@@ -217,9 +219,9 @@ export default function StandardFlagsExperiment({ base_path, experiment, srm, fl
         <section>
           <h2>Change</h2>
           {experiment.weights && Object.keys(experiment.weights).length > 0 && (
-            <WeightsForm action={action("set_weights")} weights={experiment.weights} revision={revision} />
+            <WeightsForm key={`weights-${revision}`} action={action("set_weights")} weights={experiment.weights} revision={revision} />
           )}
-          <RestartForm action={action("restart")} revision={revision} />
+          <RestartForm key={`restart-${revision}`} action={action("restart")} revision={revision} />
         </section>
       )}
     </main>

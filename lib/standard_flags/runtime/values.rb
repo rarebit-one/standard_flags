@@ -135,6 +135,19 @@ module StandardFlags
         history_entries(epoch).any? { |entry| entry.key?("purged_before") }
       end
 
+      # The highest percentage (basis points; no percentage counts as
+      # 10,000) the epoch served before its current one, from the marks a
+      # change of a sticky experiment's percentage leaves in the weight
+      # history (`{ "epoch", "since", "percentage_bps", "previous_bps" }`);
+      # nil when it never changed (or changed only before the history was
+      # kept).
+      def percentage_peak(epoch = exposure_epoch)
+        marks = history_entries(epoch).select { |entry| entry.key?("percentage_bps") }
+        return nil if marks.empty?
+
+        marks.flat_map { |mark| mark.values_at("previous_bps", "percentage_bps") }.map { |bps| bps || Bucket::BUCKETS }.max
+      end
+
       private
 
       def history_entries(epoch)

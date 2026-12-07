@@ -731,7 +731,7 @@ change at runtime, each through an audited operation:
 | `SetVariants(weights:)` | `flags:ramp` | The first split (or any change for a mode). Refused for an experiment whose current epoch has exposures: its variant set is fixed. |
 | `SetWeights(weights:)` | `flags:ramp` | Changes an experiment's split, keeping its variant set: the weights name exactly the variants the split has (a weight may be 0). Exposed units keep their variant; the new weights apply to units not yet exposed. On a `sticky: false` experiment returning units are hashed again, so the Result warns and the epoch's sample ratio can't be tested after the change. |
 | `Stop(serve:)`, `Pause`, `Start` | as usual | Keep the exposure epoch, so a rule started again serves every exposed unit its variant. |
-| `Restart(fresh: false, weights: nil)` | `flags:write` | Paused or stopped → running. Without `fresh` it keeps the epoch (it is `Start`, and can un-stop an experiment). `fresh: true` starts a new epoch with a new salt: earlier exposures stop counting and every unit is hashed afresh; `weights:` (fresh only) gives the new epoch a new split, any of the flag's variants. The audit row carries `fresh` and the epoch. Refused: `fresh: true` for a flag that declares `bucketing:` (its salt is in code; remove the declaration in a pull request to re-roll), or on a store without the exposures migration; and a restart in the same epoch after a purge deleted units exposed under weights that have since changed (they would come back on another variant; restart fresh). |
+| `Restart(fresh: false, weights: nil)` | `flags:write` | Paused or stopped → running. Without `fresh` it keeps the epoch (it is `Start`, and can un-stop an experiment). `fresh: true` starts a new epoch with a new salt: earlier exposures stop counting and every unit is hashed afresh; `weights:` (fresh only) gives the new epoch a new split, any of the flag's variants. The audit row carries `fresh` and the epoch. Refused: `fresh: true` for a flag that declares `bucketing:` (its salt is in code; remove the declaration in a pull request to re-roll), or on a store without the exposures migration; and a restart in the same epoch after a purge deleted units exposed under weights that have since changed, or under a higher percentage than the current one (they would come back on another variant, or outside the percentage; restart fresh, or ramp back up first). |
 | `SetDescription(description:)` | `flags:write` | What the experiment tests (2,000 characters; `nil` clears). Needs the experiment columns migration. |
 
 Every change of weights (SetVariants, SetWeights, Restore) or of the epoch
@@ -741,7 +741,9 @@ compare each period's exposures with its own weights, so a weight change
 never looks like a mismatch. Weights set before the history was kept are
 recorded, at their first change, as a period with no start: nobody knows
 what served before it, so it isn't tested. A purge that deletes exposures
-of the current epoch leaves a mark in the history. The history is read for
+of the current epoch leaves a mark in the history, and so does a change of
+a sticky experiment's percentage once its rule has left draft (the new
+percentage and the one before it); neither is a period. The history is read for
 operations and readouts only, not into every process's rules. A rule's
 `audit_state` now records its `exposure_epoch` and `description` (so every
 audit row carries the description); Restore never changes the epoch (it

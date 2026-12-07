@@ -151,6 +151,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again under the rule's lock, so a unit first exposed after the plan (a
   claim never moves `lock_version`) fails that target rather than losing
   its variant.
+- A non-fresh `Restart` of a sticky experiment whose epoch was purged is
+  also refused when its percentage is below one that served in the epoch:
+  re-hashed units outside it would lose their variant. A change of a sticky
+  experiment's percentage (outside draft) leaves a mark in the weight
+  history (`percentage_bps`, `previous_bps`; not a period) for this check.
+- The admin generator's experiment page keys its forms on the rule's
+  revision, so after a successful change they send the new
+  `expected_revision` instead of failing as stale.
 - `SetVariants` is refused for an experiment whose current epoch has
   exposures: change its weights with `SetWeights`, or start a new epoch
   with `Restart(fresh: true, weights:)`.

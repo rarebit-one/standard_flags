@@ -168,6 +168,37 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
       expect(StandardFlags::Exposures.srm(:home_hero)[:periods].size).to eq(2) # the purge mark is not a period
     end
 
+    it "refuses to restart in the same epoch when the percentage was lowered since units were exposed" do
+      (1..40).each { |id| ask(id) }
+      op!(ops::Stop, :home_hero, serve: "control")
+      StandardFlags::Runtime.purge_exposures!(now: Time.now.utc + 1)
+      op!(ops::Ramp, :home_hero, bps: 1_000)
+      result = op(ops::Restart, :home_hero) # was allowed: 10% would leave most purged units outside, on the code default
+      expect(result).to have_attributes(code: :invalid, errors: [ a_string_including("purged", "percentage", "10000", "fresh: true") ])
+      expect(history.last).to include("epoch" => 1, "percentage_bps" => 1_000, "previous_bps" => nil)
+      expect(StandardFlags::Exposures.srm(:home_hero)[:periods].size).to eq(1) # a percentage mark is not a period
+      op!(ops::Ramp, :home_hero, bps: 10_000)
+      op!(ops::Restart, :home_hero)
+    end
+
+    it "restarts in the same epoch after the percentage was raised, and every unit exposed before keeps its variant" do
+      define_flags do
+        instance_eval(&OperationHelpers::REGISTRY)
+        experiment :ramped_copy, owner: "growth", variants: %w[control long], unit: :account
+      end
+      op!(ops::SetVariants, :ramped_copy, weights: { "control" => 5_000, "long" => 5_000 })
+      op!(ops::Ramp, :ramped_copy, bps: 5_000) # a draft serves nobody, so this leaves no mark
+      op!(ops::Start, :ramped_copy)
+      ask = ->(id) { StandardFlags.variant(:ramped_copy, for: for_account(id)) }
+      exposed = (1..80).each { |id| ask.call(id) } && store.exposure_rows(:ramped_copy).to_h { |row| [ row.unit_key, row.value ] }
+      op!(ops::Stop, :ramped_copy, serve: "control")
+      StandardFlags::Runtime.purge_exposures!(now: Time.now.utc + 1)
+      op!(ops::Ramp, :ramped_copy, bps: 8_000)
+      expect(store.rule(:ramped_copy).percentage_peak).to eq(8_000)
+      op!(ops::Restart, :ramped_copy)
+      expect([ exposed.size.between?(1, 79), exposed.keys.to_h { |id| [ id, ask.call(id) ] } ]).to eq([ true, exposed ])
+    end
+
     it "restarts in the same epoch when the weights never changed, and units keep their variants" do
       before = (1..40).to_h { |id| [ id, ask(id) ] }
       op!(ops::Stop, :home_hero, serve: "control")

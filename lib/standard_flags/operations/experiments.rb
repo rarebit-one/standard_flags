@@ -109,12 +109,26 @@ module StandardFlags
       end
 
       # Units whose exposures a purge deleted are hashed again when the rule
-      # serves; under the epoch's weights throughout, that gives each its
-      # variant back. If the weights changed (or may have, before the
-      # history), it doesn't.
+      # serves; under the epoch's weights and a percentage no lower than any
+      # it served, that gives each its variant back. If the weights changed
+      # (or may have, before the history), it doesn't; nor if the
+      # percentage is now lower than one that admitted them, which would
+      # leave some outside it.
       def purged_split!
-        return unless definition.sticky? && @rule.purged? && @rule.weights.any?
+        return unless definition.sticky? && @rule.purged?
 
+        purged_weights! if @rule.weights.any?
+        peak = @rule.percentage_peak
+        current = @rule.percentage_bps || Bucket::BUCKETS
+        return if peak.nil? || peak <= current
+
+        raise Failure.new(:invalid, ":#{@key}'s exposures were purged in this epoch, and its percentage is now #{current} bps, " \
+                                    "below the #{peak} that admitted units in it, so a restart in the same epoch would leave " \
+                                    "some purged units outside the percentage, off their variant; ramp back to #{peak} first, or " \
+                                    "restart with fresh: true (a new epoch)")
+      end
+
+      def purged_weights!
         periods = @rule.weight_periods
         return if periods.any? && periods.all? { |period| period["since"] && period["weights"] == @rule.weights.to_h }
 
