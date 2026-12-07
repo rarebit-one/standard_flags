@@ -58,7 +58,7 @@ RSpec.describe "exposure memo coherence", registry: proc {
         before = row(key)
         competing[:fired] = false
         trail = "seed #{seed}, step #{step}: #{key} on #{context.client.platform}"
-        case random.rand(5)
+        case random.rand(6)
         when 0, 1
           evaluation = StandardFlags.evaluate(key, for: context)
           expect(row(key)).to eq(evaluation.variant), "#{trail}: asked #{evaluation.variant}, ledger #{row(key).inspect}"
@@ -71,6 +71,10 @@ RSpec.describe "exposure memo coherence", registry: proc {
         when 3
           StandardFlags.payload(:web, for: context)
           expect(row(key)).to eq(before), "#{trail}: a payload changed the ledger"
+        when 4
+          batch = Array.new(random.rand(2..4)) { contexts.sample(random: random) }
+          found = StandardFlags.evaluations(key, for: batch.each_with_index.map { |each, i| StandardFlags::Context.new(actors: each.actors, client: each.client.to_h.merge(build: i.to_s)) })
+          check_batch(trail, key, before, found.values, competing)
         else
           arm_competitor(competing)
         end
@@ -86,6 +90,25 @@ RSpec.describe "exposure memo coherence", registry: proc {
       end
     end
     steps
+  end
+
+  # Items in order: each reports :fresh exactly when it moved the row (an
+  # adopted winner stood before), and the row ends at the last value.
+  def check_batch(trail, key, before, evaluations, competing)
+    current = before
+    evaluations.each_with_index do |evaluation, i|
+      expected = current == evaluation.variant || (key == :home_hero && competing[:fired]) ? :existing : :fresh
+      expect(evaluation.exposure).to eq(expected), "#{trail}: batch item #{i} #{evaluation.variant} #{evaluation.exposure.inspect}, row was #{current.inspect}"
+      current = evaluation.variant
+    end
+    expect(row(key)).to eq(current), "#{trail}: batch served #{evaluations.map(&:variant).inspect}, ledger #{row(key).inspect}"
+  end
+
+  it "records a value recurring after a different one within one batch (iOS, Android, web)" do
+    found = StandardFlags.evaluations(:split_checkout, for: contexts)
+    expect(found.values.map { |e| [ e.variant, e.exposure ] }).to eq([ %w[on fresh], %w[off fresh], %w[on fresh] ].map { |v, x| [ v, x.to_sym ] })
+    expect(row(:split_checkout)).to eq("on")
+    counts_match_rows(:split_checkout)
   end
 
   (1..12).each do |seed|

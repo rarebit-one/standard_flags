@@ -19,6 +19,17 @@ module StandardFlags
       def initialize(ledger: nil, **attributes)
         super
       end
+
+      # `ledger` holds a unit key: never printed.
+      def inspect
+        "#<StandardFlags::Evaluator::Resolution evaluation=#{evaluation.inspect} candidate=#{candidate.inspect}" \
+          "#{" ledger_rule=#{ledger.first.inspect}" if ledger}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(q)
+        q.text(inspect)
+      end
     end
 
     module_function

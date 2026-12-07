@@ -33,7 +33,17 @@ module StandardFlags
     # nil); `ledger`, the `[rule id, unit key]` whose exposure row the
     # evaluation read or would record (or nil), so the memo can drop it when
     # that row changes.
-    Trail = Struct.new(:candidate, :ledger)
+    Trail = Struct.new(:candidate, :ledger) do
+      # `ledger` holds a unit key: never printed.
+      def inspect
+        "#<StandardFlags::Resolvers::Trail candidate=#{candidate.inspect}#{" ledger_rule=#{ledger.first.inspect}" if ledger}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(q)
+        q.text(inspect)
+      end
+    end
 
     class TestOverride
       def call(request)

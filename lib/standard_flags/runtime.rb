@@ -36,6 +36,11 @@ module StandardFlags
         "#<StandardFlags::Runtime::Candidate key=:#{key} unit=#{unit} epoch=#{epoch} value=#{value.inspect}>"
       end
       alias_method :to_s, :inspect
+
+      # Data#pretty_print would print every member, the unit key included.
+      def pretty_print(q)
+        q.text(inspect)
+      end
     end
 
     # What `memberships` returns, and memoises for the rest of the unit of

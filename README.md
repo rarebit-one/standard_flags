@@ -594,7 +594,9 @@ The gem keeps them out of the places it controls:
   driver's message or cause, which can quote the value.
 * Memberships are inserted with every value bound, never written into the
   SQL text, and lookups, updates and purge bind unit keys too.
-* Exposures work the same way: `Exposure` values hide `unit_key`, claims and
+* Exposures work the same way: `Exposure` values, exposure candidates, memoised
+  resolutions and the unit of work's memo itself hide `unit_key` from
+  `inspect`, `to_s` and `pp`; claims and
   lookups bind it under that name, read errors are reported by class, and
   the `exposure.standard_flags` event carries the flag, unit, value and
   epoch, never the key.
@@ -696,8 +698,10 @@ preloaded through `from:` either way. `StandardFlags.evaluations` returns
 the Evaluations, each with its `exposure`. When two items are contexts of
 one unit that a `log_exposure:` flag serves different values (a
 per-platform default, say), each value is recorded in order, as
-consecutive single reads would record them; each extra value per unit costs
-one more lock and claim. Each read is sampled into
+consecutive single reads would record them: a value that recurs after a
+different one is recorded again, and repeats in a row share one claim (the
+first reports `:fresh`, the rest `:existing`). Each extra transition per
+unit costs one more lock and claim. Each read is sampled into
 `evaluate.standard_flags` as a single read is.
 
 **Counts.** `exposure_counts` on the rule row is derived:

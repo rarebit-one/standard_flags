@@ -79,18 +79,27 @@ module StandardFlags
     # Claims a batch of resolutions of one flag (so one rule and epoch) and
     # returns their evaluations, in order.
     def claim(registry, definition, pending)
-      groups = pending.each_index.group_by { |index| claim_key(pending[index].first.candidate) }
       results = Array.new(pending.size)
-      fresh = groups.filter_map do |key, indexes|
-        if Memo.key?(key)
-          indexes.each { |index| results[index] = Memo.fetch(key) { nil } }
-          next
-        end
-
-        [ key, indexes ]
-      end
-      Batch.new(registry, definition, pending, results).run(fresh)
+      Batch.new(registry, definition, pending, results).run(groups(pending))
       results
+    end
+
+    # `[[claim memo key, [pending indexes]], ...]` in ask order. Per unit
+    # key, an index joins the unit's previous group only when it asks for
+    # the same value as that group; a value that recurs after a different
+    # one starts a new group, so each transition is kept in order.
+    def groups(pending)
+      last = {}
+      pending.each_index.with_object([]) do |index, groups|
+        candidate = pending[index].first.candidate
+        key = claim_key(candidate)
+        group = last[candidate.unit_key]
+        if group && group.first == key
+          group.last << index
+        else
+          groups << (last[candidate.unit_key] = [ key, [ index ] ])
+        end
+      end
     end
 
     # Records that `memo_key` depends on the ledger row `pair` (`[rule id,
@@ -163,6 +172,16 @@ module StandardFlags
         @results = results
       end
 
+      # Its pending memo keys hold unit keys: never printed.
+      def inspect
+        "#<StandardFlags::Exposures::Batch :#{@definition.key} #{@pending.size} pending>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(q)
+        q.text(inspect)
+      end
+
       # `groups` is `[[claim memo key, [pending indexes]], ...]`, in the
       # order the units were asked for. Two groups for one unit key (two
       # contexts of one unit served different values) go in successive
@@ -183,9 +202,17 @@ module StandardFlags
         end
       end
 
+      # The claim memo is checked here, per transition: a write earlier in
+      # this batch (or unit of work) may have dropped or written it.
       def run_round(groups)
         writes = []
         groups.each do |key, indexes|
+          if Memo.key?(key)
+            remembered = Memo.fetch(key) { nil }
+            indexes.each { |index| @results[index] = remembered }
+            next
+          end
+
           resolution, = @pending[indexes.first]
           candidate = resolution.candidate
           case standing(candidate)
@@ -292,11 +319,13 @@ module StandardFlags
         settle(key, indexes, served)
       end
 
+      # The group's first item gets `evaluation`; the rest, asked after it,
+      # get what a later ask would (`remember`), as single reads would.
       def settle(key, indexes, evaluation, remember: evaluation)
         Memo.write(key, remember)
         candidate = candidate_at(indexes)
         Exposures.index([ candidate.rule_id, candidate.unit_key ], key)
-        indexes.each { |index| @results[index] = evaluation }
+        indexes.each_with_index { |index, i| @results[index] = i.zero? ? evaluation : remember }
       end
 
       def resolution_at(indexes)
