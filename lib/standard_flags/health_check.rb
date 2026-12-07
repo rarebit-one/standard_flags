@@ -16,6 +16,9 @@ module StandardFlags
   #   runtime-rule store that can't be reached, a stale runtime-rule
   #   snapshot, store warnings (such as prepared statements being off), and
   #   rules for undeclared or tombstoned keys.
+  # * When config/flags.rb declares a rollout plan, also warns for halted,
+  #   stuck or unticked plans (see Plans.health_warnings). Apps without
+  #   plans never read the plan runs table.
   #
   # standard_health has no warning status, so warnings ride on the row as
   # `warnings:` and the check stays :ok. Pass `warn_as: :fail` to let them
@@ -52,6 +55,7 @@ module StandardFlags
       end
 
       warnings = Diagnostics.warnings(report)
+      warnings += Plans.health_warnings if StandardFlags.registry.plans.any?
       return timing if warnings.empty?
       return timing.merge(warnings: warnings) if warn_as == :ok
 

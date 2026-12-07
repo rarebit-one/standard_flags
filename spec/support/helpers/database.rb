@@ -5,7 +5,8 @@ require "stringio"
 # so the default matrix never needs a database (or loads ActiveRecord).
 module DatabaseHelpers
   TABLES = %w[standard_flags_exposures standard_flags_memberships standard_flags_cohorts standard_flags_rules
-              standard_flags_state standard_flags_compat_stats].freeze
+              standard_flags_state standard_flags_compat_stats standard_flags_plan_runs
+              standard_flags_plan_leases].freeze
 
   module_function
 
@@ -70,8 +71,9 @@ module DatabaseHelpers
     load Dir[File.join(destination, "db/migrate/*_create_standard_flags_exposures.rb")].first
     load Dir[File.join(destination, "db/migrate/*_add_standard_flags_exposure_first_seen.rb")].first
     load Dir[File.join(destination, "db/migrate/*_add_standard_flags_experiment_columns.rb")].first
+    load Dir[File.join(destination, "db/migrate/*_create_standard_flags_plan_runs.rb")].first
     migrations = [ CreateStandardFlagsTables, CreateStandardFlagsCompatStats, CreateStandardFlagsExposures,
-                   AddStandardFlagsExposureFirstSeen, AddStandardFlagsExperimentColumns ]
+                   AddStandardFlagsExposureFirstSeen, AddStandardFlagsExperimentColumns, CreateStandardFlagsPlanRuns ]
     (direction == :down ? migrations.reverse : migrations).each { |migration| migration.migrate(direction) }
   end
 

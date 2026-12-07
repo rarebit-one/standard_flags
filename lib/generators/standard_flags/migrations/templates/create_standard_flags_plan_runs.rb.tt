@@ -1,0 +1,54 @@
+# Rollout plan runs for StandardFlags: one row per plan instance, ramping one
+# target (a flag's runtime rule, or an app record) through a plan template
+# declared in config/flags.rb, plus the single-row lease that keeps plan ticks
+# single-flight. Rows are never deleted. Additive: apps that already ran the
+# other standard_flags migrations get only these tables.
+class CreateStandardFlagsPlanRuns < ActiveRecord::Migration<%= migration_version %>
+  def change
+    create_table :standard_flags_plan_runs<%= table_options %> do |t|
+      t.string :plan, null: false
+      t.string :target_type, null: false
+      t.string :target_key, null: false
+      t.string :status, null: false, default: "running"
+      # The schedule as it was at start, so a later edit to the template
+      # never reinterprets a run's stage.
+      t.jsonb :stages, null: false, default: []
+      t.float :bake_seconds, null: false
+      t.integer :min_sample
+      t.integer :stage_index, null: false, default: 0
+      t.integer :stage_bps, null: false
+      t.datetime :stage_started_at, null: false
+      t.string :halt_action
+      t.string :halt_cause
+      t.text :halt_reason
+      t.datetime :halted_at
+      t.datetime :completed_at
+      t.datetime :cancelled_at
+      t.string :started_by
+      # Written by the tick (not audited, lock_version untouched): when it
+      # last looked at the run, and why it couldn't move it on, if it
+      # couldn't.
+      t.datetime :last_checked_at
+      t.text :last_error
+      t.integer :lock_version, null: false, default: 0
+      t.timestamps
+
+      t.check_constraint "status IN ('running', 'halted', 'completed', 'superseded', 'cancelled')",
+        name: "standard_flags_plan_runs_status"
+      t.check_constraint "stage_bps >= 0 AND stage_bps <= 10000", name: "standard_flags_plan_runs_stage_bps"
+      t.check_constraint "halt_action IS NULL OR halt_action IN ('pause', 'hold')", name: "standard_flags_plan_runs_halt_action"
+      # At most one running or halted run per target.
+      t.index %i[target_type target_key], unique: true, where: "status IN ('running', 'halted')",
+        name: "index_standard_flags_plan_runs_active_target"
+      t.index %i[status created_at], name: "index_standard_flags_plan_runs_status"
+    end
+
+    # One row per lease ("tick"), taken and given back by single statements,
+    # so single-flight holds behind a transaction-mode connection pooler too.
+    create_table :standard_flags_plan_leases, id: false do |t|
+      t.string :name, null: false, index: { unique: true }
+      t.string :holder, null: false
+      t.datetime :expires_at, null: false
+    end
+  end
+end

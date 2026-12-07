@@ -56,18 +56,20 @@ module StandardFlags
       end
     end
 
-    attr_reader :tombstones, :units, :clients, :static_rules
+    attr_reader :tombstones, :units, :clients, :static_rules, :plans, :plan_targets
 
     def self.empty
       new(flags: {}, tombstones: {}, units: {}, env_resolver: nil)
     end
 
-    def initialize(flags:, tombstones:, units:, env_resolver:, clients: {}, static_rules: {})
+    def initialize(flags:, tombstones:, units:, env_resolver:, clients: {}, static_rules: {}, plans: {}, plan_targets: {})
       @flags = flags.freeze
       @tombstones = tombstones.freeze
       @units = units.freeze
       @clients = clients.freeze
       @static_rules = static_rules.freeze
+      @plans = plans.freeze
+      @plan_targets = plan_targets.freeze
       @env_resolver = env_resolver
       freeze
     end
@@ -85,7 +87,7 @@ module StandardFlags
 
       probe = Unit.new(name: unit, resolver: ->(_context) { unit_key }, key: nil)
       Registry.new(flags: @flags, tombstones: @tombstones, units: @units.merge(unit => probe), env_resolver: @env_resolver,
-                   clients: @clients, static_rules: @static_rules)
+                   clients: @clients, static_rules: @static_rules, plans: @plans, plan_targets: @plan_targets)
     end
 
     # The declared client (a ClientApp) for `platform` in `group` (nil is the
@@ -98,6 +100,11 @@ module StandardFlags
 
     def key?(key)
       @flags.key?(key.to_sym)
+    end
+
+    # The Plans::Template declared as `name`, or nil.
+    def plan(name)
+      @plans[name.to_sym]
     end
 
     # The StaticRule declared for `key` in code, or nil.
@@ -186,6 +193,8 @@ module StandardFlags
         @units = {}
         @clients = {}
         @static_rules = {}
+        @plans = {}
+        @plan_targets = {}
         @env_resolver = nil
       end
 
@@ -262,18 +271,41 @@ module StandardFlags
         @static_rules[key] = attributes
       end
 
+      # A rollout plan template (see StandardFlags::Plans::Template),
+      # checked once every plan_target is declared.
+      #
+      #   plan :careful_ramp, stages: [ 100, 1_000, 5_000, 10_000 ], bake: 24.hours, min_sample: 200
+      def plan(name, **attributes)
+        name = name.to_sym
+        raise DefinitionError, "plan :#{name} is declared twice" if @plans.key?(name)
+
+        @plans[name] = attributes
+      end
+
+      # A record type rollout plans can target (see StandardFlags::Plans::TargetType).
+      #
+      #   plan_target :firmware_rollout, find: ->(id) { FirmwareRollout.find_by(id: id) }
+      def plan_target(name, find:)
+        type = Plans::TargetType.declare(name, find: find)
+        raise DefinitionError, "plan_target :#{type.name} is declared twice" if @plan_targets.key?(type.name)
+
+        @plan_targets[type.name] = type
+      end
+
       def build
         validate_tombstones!
         validate_units!
         validate_audiences!
         validate_wire_names!
         validate_client_pins!
-        registry = Registry.new(flags: @flags, tombstones: @tombstones, units: @units, env_resolver: @env_resolver, clients: @clients)
+        plans = @plans.to_h { |name, attributes| [ name, Plans::Template.declare(name, attributes, plan_targets: @plan_targets) ] }
+        extra = { plans: plans, plan_targets: @plan_targets }
+        registry = Registry.new(flags: @flags, tombstones: @tombstones, units: @units, env_resolver: @env_resolver, clients: @clients, **extra)
         return registry if @static_rules.empty?
 
         static = @static_rules.to_h { |key, attributes| [ key, StaticRule.declare(key, attributes, registry) ] }
         Registry.new(flags: @flags, tombstones: @tombstones, units: @units, env_resolver: @env_resolver, clients: @clients,
-                     static_rules: static)
+                     static_rules: static, **extra)
       end
 
       private

@@ -17,6 +17,14 @@ module StandardFlags
     # Membership changes on a cohort publish `standard_flags.cohort.members_*`.
     COHORT_EVENTS = COHORT.to_h { |verb| [ verb.to_sym, "#{NAMESPACE}.cohort.#{verb}".freeze ] }.freeze
 
+    # Rollout plan transitions (StandardFlags::Plans). Their payload carries
+    # `plan`, `run_id`, `target` (`{ type:, key: }`), `key` (the flag key
+    # for a flag target), the target's `salt`, and the run's state `before`
+    # and `after`; ticks add the `evidence` they acted on (guard counts and
+    # the sample), never a unit key.
+    PLAN = %w[started advanced completed halted resumed cancelled].freeze
+    PLAN_EVENTS = PLAN.to_h { |verb| [ verb.to_sym, "#{NAMESPACE}.plan.#{verb}".freeze ] }.freeze
+
     # Operator reads that show what only a reveal may (not changes): unit
     # keys revealed by list_members, and get_flag evaluated for one unit key
     # (which says whether it is a member). Counts only, never a key.
@@ -25,7 +33,7 @@ module StandardFlags
     READS = [ MEMBERS_REVEALED, FLAG_PROBED ].freeze
 
     # Every event an audit log should keep: all of them.
-    AUDITABLE = (FLAG_EVENTS.values + COHORT_EVENTS.values + READS).freeze
+    AUDITABLE = (FLAG_EVENTS.values + COHORT_EVENTS.values + PLAN_EVENTS.values + READS).freeze
 
     class << self
       # The event names a host should persist to its audit log, as full

@@ -31,7 +31,8 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
       tools = described_class.tools
       expect(tools.map(&:name)).to eq(%w[list_flags get_flag start_flag pause_flag stop_flag ramp_flag set_flag_value
                                          list_members add_members remove_members list_cohorts get_cohort
-                                         experiment_status experiment_srm set_weights restart])
+                                         experiment_status experiment_srm set_weights restart
+                                         list_plans start_plan advance_plan halt_plan resume_plan cancel_plan])
       expect(tools.map(&:description)).to all(be_a(String).and(satisfy { |d| d.length > 20 }))
       expect(tools.map(&:input_schema)).to all(include("type" => "object", "additionalProperties" => false))
       expect(tools.map { |tool| JSON.parse(JSON.generate(tool.input_schema)) }).to eq(tools.map(&:input_schema))
@@ -40,11 +41,13 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
     end
 
     it "every write needs a reason, and takes expected_revision" do
-      %w[start_flag pause_flag stop_flag ramp_flag set_flag_value add_members remove_members set_weights restart].each do |name|
+      %w[start_flag pause_flag stop_flag ramp_flag set_flag_value add_members remove_members set_weights restart
+         advance_plan halt_plan resume_plan cancel_plan].each do |name|
         schema = described_class.tool(name).input_schema
         expect(schema["required"]).to include("reason")
         expect(schema["properties"]).to include("expected_revision" => include("type" => "integer"))
       end
+      expect(described_class.tool("start_plan").input_schema["required"]).to include("reason")
     end
 
     it "adapt to a generic tool registry in a few lines" do
@@ -55,7 +58,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
           tool.call(args, actor: actor)
         end
       end
-      expect(registry.size).to eq(16)
+      expect(registry.size).to eq(22)
       expect(registry["get_flag"][:handler].call({ "key" => "new_checkout" }, user)).to include("key" => "new_checkout")
     end
 

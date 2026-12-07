@@ -10,6 +10,7 @@ require "standard_flags/operations/members"
 require "standard_flags/operations/cohorts"
 require "standard_flags/operations/restore_target"
 require "standard_flags/operations/restore"
+require "standard_flags/operations/plans"
 
 module StandardFlags
   # The write path for runtime rules. Every change to a rule, cohort or
@@ -40,5 +41,9 @@ module StandardFlags
 
     ALL = [ Start, Pause, Stop, Ramp, SetVariants, SetValue, SetConditions, AddMembers, RemoveMembers,
             CreateCohort, ArchiveCohort, AttachCohort, DetachCohort, SetWeights, Restart, SetDescription, ImportExperiment ].freeze
+
+    # The rollout plan operations (see PlanOperation); they take a plan
+    # name (StartPlan) or a run id, not a flag key.
+    PLANS = [ StartPlan, AdvancePlan, HaltPlan, ResumePlan, CancelPlan ].freeze
   end
 end
