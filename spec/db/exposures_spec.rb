@@ -186,6 +186,58 @@ RSpec.describe "the exposure ledger on Postgres", :db do
       expect(counts).to eq({})
     end
 
+    it "claims again later in the unit of work when the host rolls the first claim back" do
+      warm!
+      unit_of_work do
+        models::Record.transaction do
+          expect(StandardFlags.evaluate(:home_hero, for: for_account(1)).exposure).to eq(:fresh)
+          raise ActiveRecord::Rollback
+        end
+        expect(StandardFlags.evaluate(:home_hero, for: for_account(1)).exposure).to eq(:fresh)
+        expect(StandardFlags.evaluate(:home_hero, for: for_account(1)).exposure).to eq(:existing)
+      end
+      expect(models::Exposure.pluck(:unit_key)).to eq([ "1" ])
+      expect(counts).to eq("1" => { hashed(1) => 1 })
+    end
+
+    it "claims again when only the host's savepoint around the claim rolls back" do
+      warm!
+      unit_of_work do
+        models::Record.transaction do
+          models::Record.transaction(requires_new: true) do
+            StandardFlags.variant(:home_hero, for: for_account(1))
+            raise ActiveRecord::Rollback
+          end
+          expect(StandardFlags.evaluate(:home_hero, for: for_account(1)).exposure).to eq(:fresh)
+        end
+      end
+      expect(models::Exposure.count).to eq(1)
+    end
+
+    it "never lets a failing cleanup break the host's rollback" do
+      warm!
+      allow(StandardFlags::Memo).to receive(:delete).and_raise(IOError)
+      expect do
+        unit_of_work do
+          models::Record.transaction do
+            StandardFlags.variant(:home_hero, for: for_account(1))
+            raise ActiveRecord::Rollback
+          end
+        end
+      end.to output(/exposure rollback cleanup failed: IOError/).to_stderr
+      expect(models::Exposure.count).to eq(0)
+    end
+
+    it "keeps the claim memo when the host commits" do
+      warm!
+      unit_of_work do
+        models::Record.transaction { StandardFlags.variant(:home_hero, for: for_account(1)) }
+        queries = DatabaseHelpers.queries { StandardFlags.variant(:home_hero, for: for_account(1)) }
+        expect(queries).to eq([])
+      end
+      expect(models::Exposure.count).to eq(1)
+    end
+
     it "rolls back only its savepoint when the claim fails, leaving the host's transaction usable" do
       models::Record.transaction do
         expect do

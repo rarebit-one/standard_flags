@@ -62,6 +62,12 @@ module StandardFlags
     #                                 rule when nil) from the ledger; returns
     #                                 `[[key, before, after], ...]` for the
     #                                 rules whose counts changed.
+    # * after_rollback { }          — runs the block if the host transaction
+    #                                 the last claim ran inside rolls back
+    #                                 (so the claim is gone); never when it
+    #                                 commits, or when there is none. A
+    #                                 store without host transactions never
+    #                                 runs it.
     # * purge_exposures(cutoffs)    — `cutoffs` is `{ key => Time }`: deletes
     #                                 each rule's exposures older than its
     #                                 time, only while the rule is stopped
@@ -212,6 +218,10 @@ module StandardFlags
 
       def exposures?
         false
+      end
+
+      def after_rollback
+        nil
       end
 
       def exposures(_unit, _unit_keys, _rule_ids)

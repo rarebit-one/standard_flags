@@ -138,8 +138,27 @@ module StandardFlags
         @results = results
       end
 
-      # `groups` is `[[claim memo key, [pending indexes]], ...]`.
+      # `groups` is `[[claim memo key, [pending indexes]], ...]`, in the
+      # order the units were asked for. Two groups for one unit key (two
+      # contexts of one unit served different values) go in successive
+      # rounds, so each is decided and written after the one before it, as
+      # consecutive single reads would be.
       def run(groups)
+        rounds(groups).each { |round| run_round(round) }
+      end
+
+      private
+
+      def rounds(groups)
+        seen = Hash.new(0)
+        groups.each_with_object([]) do |group, rounds|
+          unit_key = candidate_at(group.last).unit_key
+          (rounds[seen[unit_key]] ||= []) << group
+          seen[unit_key] += 1
+        end
+      end
+
+      def run_round(groups)
         writes = []
         groups.each do |key, indexes|
           resolution, = @pending[indexes.first]
@@ -152,8 +171,6 @@ module StandardFlags
         end
         write(writes) unless writes.empty?
       end
-
-      private
 
       # :existing when the ledger already holds this exposure, :failed when
       # a non-sticky flag's row couldn't be read, else nil (write it).
@@ -170,9 +187,10 @@ module StandardFlags
 
       def write(writes)
         first = candidate_at(writes.first.last)
-        entries = writes.map { |_, indexes| candidate_at(indexes).then { |c| [ c.unit_key, c.value ] } }.uniq(&:first)
+        entries = writes.map { |_, indexes| candidate_at(indexes).then { |c| [ c.unit_key, c.value ] } }
         written = Runtime.store.claim_exposures(rule_id: first.rule_id, epoch: first.epoch, unit: first.unit,
                                                 entries: entries, replace: !first.sticky)
+        forget_on_rollback(writes, written)
         lost = []
         writes.each do |key, indexes|
           candidate = candidate_at(indexes)
@@ -188,6 +206,20 @@ module StandardFlags
       rescue StandardError => e
         Runtime.read_failed(:exposure_write, e)
         writes.each { |key, indexes| failed(key, indexes) unless @results[indexes.first] }
+      end
+
+      # A claim inside a host transaction is undone if that transaction
+      # rolls back, so the memos that remember it (the claim, and the unit's
+      # exposures) are dropped then too: the next ask in the unit of work
+      # claims again, rather than reporting an exposure that isn't there.
+      def forget_on_rollback(writes, written)
+        return if written.empty?
+
+        forgotten = writes.filter_map do |key, indexes|
+          candidate = candidate_at(indexes)
+          [ key, [ Runtime::EXPOSURES_MEMO, candidate.unit, candidate.unit_key ] ] if written.key?(candidate.unit_key)
+        end.flatten(1)
+        Runtime.store.after_rollback { forgotten.each { |memo_key| Memo.delete(memo_key) } }
       end
 
       def claimed(key, indexes, candidate)

@@ -670,8 +670,10 @@ per unit of work, so asking again in the same request writes nothing and
 reports `:existing`. Inside a host transaction the claim runs in a
 savepoint and commits or rolls back with the transaction. It holds the rule
 row's lock until then, so don't ask for variants inside long transactions.
-A claim the host rolls back is made again on the next ask, and is `fresh?`
-again then, so its `exposure.standard_flags` event fires twice.
+A claim the host rolls back (its transaction, or a savepoint around the
+claim) is forgotten with it: the next ask, even in the same unit of work,
+claims again and is `fresh?` again, so its `exposure.standard_flags` event
+fires twice.
 
 **Failures.** If the claim can't be written, or the unit's exposure can't
 be read, the flag serves its `fail:` value (an experiment's first variant)
@@ -687,7 +689,11 @@ given, as `for:` takes it; anything else is the unit's actor (a record or
 a key), read as `for: { unit => item }`. So pass contexts when the unit's
 `from:` reads through another object (`ctx.order.account`); its keys are
 preloaded through `from:` either way. `StandardFlags.evaluations` returns
-the Evaluations, each with its `exposure`. Each read is sampled into
+the Evaluations, each with its `exposure`. When two items are contexts of
+one unit that a `log_exposure:` flag serves different values (a
+per-platform default, say), each value is recorded in order, as
+consecutive single reads would record them; each extra value per unit costs
+one more lock and claim. Each read is sampled into
 `evaluate.standard_flags` as a single read is.
 
 **Counts.** `exposure_counts` on the rule row is derived:

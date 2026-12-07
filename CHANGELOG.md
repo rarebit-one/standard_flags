@@ -47,11 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction. A loser reads the winner's value back and serves it.
 - **`Evaluation#exposure`** (`:fresh`, `:existing` or nil) and
   `Evaluation#fresh?`, for funnel stamping. Claims are memoised per unit
-  of work; a second ask in it reports `:existing`.
+  of work; a second ask in it reports `:existing`. A claim the host
+  transaction (or a savepoint around it) rolls back is forgotten with it,
+  so the next ask claims again.
 - **`StandardFlags.variants(key, for: units)`** and
   **`StandardFlags.evaluations`**: many units of one flag in at most four
   queries (memberships when needed, exposures, a rule lock and one claim).
-  Items may be records, keys, Contexts or Hashes of actors.
+  Items may be records, keys, Contexts or Hashes of actors; two contexts
+  of one unit served different values are recorded in order.
 - **`log_exposure: true`** on `flag` and `mode`: records the units a
   running rule's percentage or weights decide (inside and outside the
   percentage) with the value served. Experiments, sticky or not, record

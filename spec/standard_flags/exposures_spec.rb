@@ -398,6 +398,36 @@ RSpec.describe StandardFlags::Exposures do
       expect(events).to eq(%i[home_hero home_hero home_hero])
     end
 
+    context "with two contexts for one unit serving different values" do
+      before do
+        StandardFlags.config.client_platforms = %w[ios android]
+        define_flags do
+          unit :account, from: ->(ctx) { ctx.account }
+          flag :split_checkout, owner: "payments", remove_by: "2027-01-01", final: true, unit: :account, log_exposure: true,
+                                expose: [ :web ], platform_default: { ios: true }
+        end
+        with_rule(:split_checkout, percentage: 0)
+      end
+
+      let(:ios) { for_account(1, client: { platform: "ios" }) }
+      let(:android) { for_account(1, client: { platform: "android" }) }
+
+      it "records each value in order, as consecutive single reads would" do
+        found = StandardFlags.evaluations(:split_checkout, for: [ ios, android ])
+        expect(found.values.map { |e| [ e.value, e.exposure ] }).to eq([ [ true, :fresh ], [ false, :fresh ] ])
+        expect(rows(:split_checkout)).to eq([ [ "1", "off", 1 ] ])
+        expect(store.exposure_counts([ :split_checkout ])).to eq(split_checkout: { "1" => { "on" => 0, "off" => 1 } })
+      end
+
+      it "re-records a value the unit held before the batch moved it" do
+        store.put_exposure(:split_checkout, unit: :account, unit_key: "1", value: "off")
+        found = StandardFlags.evaluations(:split_checkout, for: [ ios, android ])
+        expect(found.values.map(&:exposure)).to eq(%i[fresh fresh])
+        expect(rows(:split_checkout)).to eq([ [ "1", "off", 1 ] ])
+        expect(store.exposure_counts([ :split_checkout ])).to eq(split_checkout: { "1" => { "on" => 0, "off" => 1 } })
+      end
+    end
+
     it "skips units whose key lambda raises, leaving them to read alone" do
       define_flags do
         unit :account, from: ->(ctx) { ctx.account }, key: ->(account) { account.id }

@@ -183,6 +183,17 @@ module StandardFlags
         end
       end
 
+      # Registered on the host's transaction (the claim's own savepoint has
+      # been released by now); outside one, ActiveRecord drops it. A block
+      # that raises is reported, never raised into the rollback.
+      def after_rollback(&block)
+        Models::Record.current_transaction.after_rollback do
+          block.call
+        rescue StandardError => e
+          warn "[standard_flags] exposure rollback cleanup failed: #{e.class}"
+        end
+      end
+
       def exposure_counts(keys)
         read("exposure counts") do
           Models::Rule.where(key: keys.map(&:to_s)).pluck(:key, :exposure_counts).to_h do |key, counts|
