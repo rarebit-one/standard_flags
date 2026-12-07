@@ -667,7 +667,11 @@ race reads the winner's row back and serves that variant with `exposure:
 :existing`. Every claimer on a rule queues on that row lock, so claims
 never deadlock one another and the counts stay exact. Claims are memoised
 per unit of work, so asking again in the same request writes nothing and
-reports `:existing`. Inside a host transaction the claim runs in a
+reports `:existing`. Memoised answers stay in step per unit, not per
+context: when this process records, replaces or adopts another writer's
+row for a unit, every memoised answer for that rule and unit (any client,
+any context, peeks and payloads included) is dropped and read again from
+the up-to-date exposure memo. Inside a host transaction the claim runs in a
 savepoint and commits or rolls back with the transaction. It holds the rule
 row's lock until then, so don't ask for variants inside long transactions.
 A claim the host rolls back (its transaction, or a savepoint around the

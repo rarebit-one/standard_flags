@@ -173,6 +173,42 @@ RSpec.describe "the exposure ledger on Postgres", :db do
     end
   end
 
+  describe "memo coherence across contexts of one unit", registry: registry do
+    let(:ios) { for_account(1, client: { platform: "ios" }) }
+    let(:android) { for_account(1, client: { platform: "android" }) }
+
+    it "serves another writer's winner to a context peeked before the claim" do
+      rule!(:home_hero, variant_weights: weights)
+      warm!
+      winner = (%w[control savings privacy] - [ hashed(1) ]).first
+      allow(store).to receive(:claim_exposures).and_wrap_original do |original, **args|
+        models::Exposure.create!(rule_id: models::Rule.pick(:id), epoch: 1, unit: "account", unit_key: "1", value: winner, exposed_at: Time.now)
+        original.call(**args)
+      end
+      unit_of_work do
+        expect(StandardFlags.peek(:home_hero, for: ios).variant).to eq(hashed(1))
+        expect(StandardFlags.evaluate(:home_hero, for: android)).to have_attributes(variant: winner, exposure: :existing)
+        expect(StandardFlags.peek(:home_hero, for: ios).variant).to eq(winner)
+      end
+    end
+
+    it "records a non-sticky value again after another context replaced it" do
+      StandardFlags.config.client_platforms = %w[ios android]
+      define_flags do
+        unit :account, from: ->(ctx) { ctx.account }
+        flag :split_checkout, owner: "payments", remove_by: "2027-01-01", final: true, unit: :account, log_exposure: true,
+                              expose: [ :web ], platform_default: { ios: true }
+      end
+      rule!(:split_checkout, percentage_bps: 0)
+      unit_of_work do
+        served = [ ios, android, ios ].map { |context| StandardFlags.evaluate(:split_checkout, for: context) }
+        expect(served.map { |e| [ e.value, e.exposure ] }).to eq([ [ true, :fresh ], [ false, :fresh ], [ true, :fresh ] ])
+      end
+      expect(models::Exposure.pluck(:value)).to eq(%w[on])
+      expect(counts(:split_checkout)).to eq("1" => { "on" => 1, "off" => 0 })
+    end
+  end
+
   describe "transactions", registry: registry do
     before { rule!(:home_hero, variant_weights: weights) }
 

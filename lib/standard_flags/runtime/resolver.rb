@@ -245,6 +245,7 @@ module StandardFlags
         def sticky_exposure(key)
           return unless definition.sticky? && records_exposures?
 
+          @request.trail&.ledger = [ rule.id, key ]
           found = Runtime.exposure(@request.registry, definition.unit, key, rule)
           raise ExposureLookupFailed if found.equal?(LOOKUP_FAILED)
           return unless found
@@ -264,6 +265,7 @@ module StandardFlags
           trail = @request.trail
           return unless trail && records_exposures?
 
+          trail.ledger = [ rule.id, key ]
           trail.candidate = Candidate.new(rule_id: rule.id, key: definition.key, epoch: rule.exposure_epoch, unit: definition.unit,
                                           unit_key: key, value: value, sticky: definition.sticky?, existing: existing)
         end

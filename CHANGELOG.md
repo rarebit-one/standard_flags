@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of work; a second ask in it reports `:existing`. A claim the host
   transaction (or a savepoint around it) rolls back is forgotten with it
   (the unit of work's memo is dropped), so the next ask claims again.
+  Memoised answers stay in step per unit: recording, replacing or adopting
+  a unit's row drops every memoised answer for that rule and unit, in any
+  context.
 - **`StandardFlags.variants(key, for: units)`** and
   **`StandardFlags.evaluations`**: many units of one flag in at most four
   queries (memberships when needed, exposures, a rule lock and one claim).

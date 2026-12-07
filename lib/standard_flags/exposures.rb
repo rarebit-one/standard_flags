@@ -29,6 +29,9 @@ module StandardFlags
   # @api private
   module Exposures
     CLAIMS_MEMO = :standard_flags_exposure_claims
+    # `[LEDGER_MEMO, rule id, unit key]` lists the memo keys (evaluations
+    # and claims) that read or recorded that ledger row.
+    LEDGER_MEMO = :standard_flags_exposure_ledger
 
     module_function
 
@@ -88,6 +91,28 @@ module StandardFlags
       end
       Batch.new(registry, definition, pending, results).run(fresh)
       results
+    end
+
+    # Records that `memo_key` depends on the ledger row `pair` (`[rule id,
+    # unit key]`), for `invalidate`. A no-op for nil, or outside a unit of
+    # work.
+    def index(pair, memo_key)
+      return if pair.nil? || !Memo.active?
+
+      Memo.fetch([ LEDGER_MEMO, *pair ]) { [] } << memo_key
+    end
+
+    # Coherence is per unit, not per context: whenever this process changes
+    # (or learns another writer's) ledger row for a rule and unit key, every
+    # memoised evaluation and claim that read or recorded that row is
+    # dropped, whichever context it was for. The next read evaluates again
+    # against the exposure memo, which is kept up to date.
+    def invalidate(rule_id, unit_key)
+      index_key = [ LEDGER_MEMO, rule_id, unit_key ]
+      return unless Memo.key?(index_key)
+
+      Memo.fetch(index_key) { [] }.each { |memo_key| Memo.delete(memo_key) }
+      Memo.delete(index_key)
     end
 
     # Per unit of work, one claim per rule, epoch, unit key and value.
@@ -221,6 +246,7 @@ module StandardFlags
       def claimed(key, indexes, candidate)
         exposure = Runtime::Exposure.new(rule_id: candidate.rule_id, epoch: candidate.epoch, unit: candidate.unit.to_s,
                                          unit_key: candidate.unit_key, value: candidate.value, exposed_at: Time.now.utc)
+        Exposures.invalidate(candidate.rule_id, candidate.unit_key)
         Runtime.remember_exposure(exposure)
         Reporting.instrument(:exposure, key: @definition.key, unit: candidate.unit, value: candidate.value, epoch: candidate.epoch)
         evaluation = resolution_at(indexes).evaluation
@@ -245,12 +271,16 @@ module StandardFlags
         return failed(key, indexes) if value.equal?(Parser::INVALID)
 
         served = Evaluation.build(@definition, value, reason: Reason::SPLIT, rule_id: resolution_at(indexes).evaluation.rule_id)
+        Exposures.invalidate(winner.rule_id, winner.unit_key)
         Runtime.remember_exposure(winner)
-        # Every context in the group, so a later peek with any of them
-        # serves what the ledger holds.
+        # This group's contexts serve the winner now; any other context of
+        # the unit was dropped above and reads it from the exposure memo.
         indexes.each do |index|
           resolution, memo_key = @pending[index]
-          Memo.write(memo_key, Evaluator::Resolution.new(served, resolution.candidate.with(value: winner.value, existing: true)))
+          adopted = Evaluator::Resolution.new(evaluation: served, ledger: resolution.ledger,
+                                              candidate: resolution.candidate.with(value: winner.value, existing: true))
+          Memo.write(memo_key, adopted)
+          Exposures.index(adopted.ledger, memo_key)
         end
         settle(key, indexes, served.with(exposure: :existing))
       end
@@ -258,12 +288,14 @@ module StandardFlags
       # The fail value for the rest of the unit of work, peeks included.
       def failed(key, indexes)
         served = Evaluation.build(@definition, @definition.fail_value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL)
-        indexes.each { |index| Memo.write(@pending[index][1], Evaluator::Resolution.new(served, nil)) }
+        indexes.each { |index| Memo.write(@pending[index][1], Evaluator::Resolution.new(evaluation: served, candidate: nil)) }
         settle(key, indexes, served)
       end
 
       def settle(key, indexes, evaluation, remember: evaluation)
         Memo.write(key, remember)
+        candidate = candidate_at(indexes)
+        Exposures.index([ candidate.rule_id, candidate.unit_key ], key)
         indexes.each { |index| @results[index] = evaluation }
       end
 

@@ -28,9 +28,12 @@ module StandardFlags
       end
     end
 
-    # Filled in by Runtime::Resolver when a running rule's split decided a
-    # flag that logs exposures: a Runtime::Candidate, or nil.
-    Trail = Struct.new(:candidate)
+    # Filled in by Runtime::Resolver: `candidate`, when a running rule's
+    # split decided a flag that logs exposures (a Runtime::Candidate, or
+    # nil); `ledger`, the `[rule id, unit key]` whose exposure row the
+    # evaluation read or would record (or nil), so the memo can drop it when
+    # that row changes.
+    Trail = Struct.new(:candidate, :ledger)
 
     class TestOverride
       def call(request)

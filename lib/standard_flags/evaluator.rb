@@ -12,9 +12,14 @@ module StandardFlags
   #
   # @api private
   module Evaluator
-    # What the memo keeps per flag and context: the evaluation, and what the
-    # exposure ledger would record for it (a Runtime::Candidate, or nil).
-    Resolution = Data.define(:evaluation, :candidate)
+    # What the memo keeps per flag and context: the evaluation, what the
+    # exposure ledger would record for it (a Runtime::Candidate, or nil),
+    # and the `[rule id, unit key]` whose ledger row it depends on (or nil).
+    Resolution = Data.define(:evaluation, :candidate, :ledger) do
+      def initialize(ledger: nil, **attributes)
+        super
+      end
+    end
 
     module_function
 
@@ -30,10 +35,15 @@ module StandardFlags
       evaluation
     end
 
-    # [memo key, Resolution], memoised for the unit of work.
+    # [memo key, Resolution], memoised for the unit of work. A resolution
+    # that depends on a ledger row is indexed under it, so a write to that
+    # row drops it (Exposures.invalidate).
     def resolution(registry, definition, context)
       memo_key = memo_key(registry, definition, context)
-      [ memo_key, Memo.fetch(memo_key) { resolve(registry, definition, context) } ]
+      resolved = Memo.fetch(memo_key) do
+        resolve(registry, definition, context).tap { |found| Exposures.index(found.ledger, memo_key) }
+      end
+      [ memo_key, resolved ]
     end
 
     # With runtime rules on, or a static rule, the answer depends on the
@@ -60,11 +70,12 @@ module StandardFlags
       )
       Resolvers::CHAIN.each do |resolver|
         evaluation = resolver.call(request)
-        return Resolution.new(evaluation, candidate(trail.candidate, evaluation)) if evaluation
+        return Resolution.new(evaluation: evaluation, candidate: candidate(trail.candidate, evaluation), ledger: trail.ledger) if evaluation
       end
     rescue StandardError => e
       Reporting.once(:error, definition.key, e.class.name) { Reporting.report(e, flag: definition.key.to_s) }
-      Resolution.new(Evaluation.build(definition, definition.fail_value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL), nil)
+      Resolution.new(evaluation: Evaluation.build(definition, definition.fail_value, reason: Reason::ERROR, error_code: ErrorCode::GENERAL),
+                     candidate: nil)
     end
 
     # A candidate stands only when the evaluation it came with served; one
