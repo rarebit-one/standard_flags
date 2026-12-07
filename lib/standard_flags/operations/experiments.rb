@@ -111,23 +111,16 @@ module StandardFlags
 
       # A plan's evidence is its target's units, so a fresh restart (a new
       # salt) under a running or halted plan would carry the plan on with
-      # different units. A halted plan checks no guards, so even a restart in
-      # the same epoch would serve its rollout with nothing watching;
-      # ResumePlan does that with the guards back on. A running plan's tick
-      # still checks the target, so a same-epoch restart under it is allowed.
+      # different units. A restart in the same epoch is Start, so it gets
+      # Start's halted-plan guard (Plans.halted_guard!).
       def plan_guard!(fresh)
-        run = Plans.active_flag_run(@key)
-        return unless run && (fresh || run.halted?)
+        return Plans.halted_guard!(@key, @rule, "a restart", registry: registry) unless fresh
 
-        plan = "plan :#{run.plan} (run #{run.id}) is #{run.status} on #{run.target_label}"
-        if fresh
-          raise Failure.new(:plan_active, "#{plan}; a fresh restart would re-salt its units mid-plan, so cancel the plan " \
-                                          "(CancelPlan) first")
-        end
+        run = Plans.active_flag_run(@key, registry: registry)
+        return unless run
 
-        resume = @rule.paused? ? "resume the plan (ResumePlan), which restarts the flag with its guards checked, or " : ""
-        raise Failure.new(:plan_active, "#{plan} and checks no guards while halted, so a restart would serve its rollout " \
-                                        "unwatched; #{resume}cancel the plan (CancelPlan) first")
+        raise Failure.new(:plan_active, "plan :#{run.plan} (run #{run.id}) is #{run.status} on #{run.target_label}; a fresh " \
+                                        "restart would re-salt its units mid-plan, so cancel the plan (CancelPlan) first")
       end
 
       # Units whose exposures a purge deleted are hashed again when the rule

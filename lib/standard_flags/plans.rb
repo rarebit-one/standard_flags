@@ -39,13 +39,16 @@ module StandardFlags
     # Raised (and reported, never thrown) when a plan halts by itself.
     class Halted < StandardFlags::Error; end
 
+    # Fiber-local: the ids of the runs the current plan operation drives.
+    DRIVING = :standard_flags_plan_driving
+
     autoload :ActiveRecordStore, "standard_flags/plans/active_record_store"
     autoload :PlanRunRecord, "standard_flags/plans/active_record_store"
 
     class << self
-      # `config.plan_store`, else a MemoryStore when runtime rules live in a
-      # Runtime::MemoryStore (one per such store), else the ActiveRecord
-      # store.
+      # `config.plan_store`, else the ActiveRecord store when runtime rules
+      # live in a Runtime::ActiveRecordStore, else a MemoryStore (one per
+      # runtime store: a Runtime::MemoryStore or an app's own).
       def store
         StandardFlags.config.plan_store || default_store
       end
@@ -101,15 +104,52 @@ module StandardFlags
       # Keys of the flags a running or halted plan targets, which exposure
       # purges spare. Empty, without a query, when the plan runs table isn't
       # there; raises when it can't be read.
-      def active_flag_keys
-        active_flag_runs.to_set { |run| run.target_key.to_sym }
+      def active_flag_keys(registry: StandardFlags.registry)
+        active_flag_runs(registry: registry).to_set { |run| run.target_key.to_sym }
       end
 
       # The running or halted run on flag `key`, which a fresh Restart must
       # not re-salt; nil, without a query, when the plan runs table isn't
       # there. Raises when it can't be read.
-      def active_flag_run(key)
-        active_flag_runs.find { |run| run.target_key == key.to_s }
+      def active_flag_run(key, registry: StandardFlags.registry)
+        active_flag_runs(registry: registry).find { |run| run.target_key == key.to_s }
+      end
+
+      # Refuses (:plan_active) `what` ("a start") setting flag `key`'s `rule`
+      # running while a halted plan targets it: a halted plan checks no
+      # guards, so the flag would serve its rollout with nothing watching
+      # while the plan still claims it. The way back is ResumePlan (guards
+      # on, a fresh bake) or CancelPlan. The plan's own operations pass, by
+      # the run they drive (ResumePlan starts its paused flag), whoever the
+      # actor is. A running plan's target may start: its tick still checks
+      # it. Raises when the runs can't be read.
+      def halted_guard!(key, rule, what, registry: StandardFlags.registry)
+        run = active_flag_run(key, registry: registry)
+        return unless run&.halted? && !driving?(run)
+
+        resume = rule.paused? ? "resume the plan (ResumePlan), which restarts the flag with its guards checked, or " : ""
+        raise Operations::Failure.new(:plan_active, "plan :#{run.plan} (run #{run.id}) is halted on #{run.target_label} and " \
+                                                    "checks no guards while halted, so #{what} would serve its rollout " \
+                                                    "unwatched; #{resume}cancel the plan (CancelPlan) first")
+      end
+
+      # Runs the block as a plan operation; the runs it drives (drive!) pass
+      # halted_guard!.
+      def driving
+        outer = Thread.current[DRIVING]
+        Thread.current[DRIVING] = Set.new
+        yield
+      ensure
+        Thread.current[DRIVING] = outer
+      end
+
+      def drive!(run)
+        Thread.current[DRIVING]&.add(run.id.to_s)
+        run
+      end
+
+      def driving?(run)
+        Thread.current[DRIVING]&.include?(run.id.to_s) || false
       end
 
       # The target a run (or StartPlan) names: `:flag` and a flag key, or a
@@ -132,7 +172,13 @@ module StandardFlags
         Time.now.utc
       end
 
-      def active_flag_runs
+      # Running and halted flag runs. An app that declares no plan and sets
+      # no `config.plan_store` has none, so no store is touched (nor
+      # ActiveRecord loaded): a custom runtime store works as it did before
+      # plans.
+      def active_flag_runs(registry: StandardFlags.registry)
+        return [] if StandardFlags.config.plan_store.nil? && registry.plans.empty?
+
         current = store
         return [] unless current.ready?
 
@@ -166,6 +212,7 @@ module StandardFlags
 
       def flag_state(observed)
         return "has no runtime rule" if observed[:status] == "none"
+        return "serves #{observed[:fallthrough_value]} to every unit through its fallthrough value" if observed.key?(:fallthrough_value)
 
         "is #{observed[:status]} at #{percent(observed[:percentage_bps] || 0)}"
       end
@@ -189,11 +236,17 @@ module StandardFlags
 
       def default_store
         runtime = Runtime.store
-        return ActiveRecordStore.new unless runtime.is_a?(Runtime::MemoryStore)
+        return ActiveRecordStore.new if active_record?(runtime)
 
         @memory = nil unless @memory_for.equal?(runtime)
         @memory_for = runtime
         @memory ||= MemoryStore.new
+      end
+
+      # Without loading Runtime::ActiveRecordStore (and so ActiveRecord) when
+      # nothing has used it.
+      def active_record?(runtime)
+        !Runtime.autoload?(:ActiveRecordStore) && runtime.is_a?(Runtime::ActiveRecordStore)
       end
     end
   end

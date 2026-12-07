@@ -305,9 +305,36 @@ RSpec.describe StandardFlags::Operations::PlanOperation, :plans, registry: PlanH
       store.put_rule(:new_checkout, status: :running, fallthrough_value: "on")
       expect(start(target: :new_checkout).errors)
         .to eq([ "flag:new_checkout already serves on to every unit through its fallthrough value; clear it " \
-                 "(SetValue value: nil) before starting a plan" ])
+                 "(SetValue value: nil) before starting or resuming a plan" ])
       store.put_rule(:new_checkout, fallthrough_value: "off")
       expect(start(target: :new_checkout)).to be_success
+    end
+  end
+
+  describe "a flag target's start after a racing write (review L2)" do
+    it "carries on when another Start set the rule running at the stage after StartPlan read it" do
+      store.put_rule(:new_checkout, status: :paused, percentage_bps: 500)
+      raced = false
+      allow(StandardFlags::Operations::Start).to receive(:call).and_wrap_original do |original, *args, **options|
+        unless raced
+          raced = true
+          store.put_rule(:new_checkout, status: :running) # committed by someone else meanwhile
+        end
+        original.call(*args, **options)
+      end
+      expect(start(:quick, target: :new_checkout)).to be_success
+      expect(store.rule(:new_checkout)).to have_attributes(status: "running", percentage_bps: 500)
+    end
+
+    it "still fails when the rule another write left running isn't at the stage" do
+      store.put_rule(:new_checkout, status: :paused, percentage_bps: 500)
+      allow(StandardFlags::Operations::Start).to receive(:call).and_wrap_original do |original, *args, **options|
+        store.put_rule(:new_checkout, status: :running, percentage_bps: 700)
+        original.call(*args, **options)
+      end
+      result = start(:quick, target: :new_checkout)
+      expect(result.errors.first).to include("start :new_checkout failed", "is running")
+      expect(StandardFlags::Plans.store.runs(limit: 5)).to be_empty
     end
   end
 

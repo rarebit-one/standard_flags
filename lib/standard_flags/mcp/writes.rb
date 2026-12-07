@@ -46,7 +46,8 @@ module StandardFlags
 
     class StartFlag < OperationTool
       tool_name "start_flag"
-      description "Start a draft or paused runtime rule, so it serves."
+      description "Start a draft or paused runtime rule, so it serves. Refused while a halted rollout plan targets the flag " \
+                  "(resume or cancel the plan)."
       operation Operations::Start
       arguments
     end

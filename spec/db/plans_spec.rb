@@ -228,6 +228,33 @@ RSpec.describe "rollout plans on Postgres", :db, :plans, registry: PlanHelpers::
       op!(plan_ops::CancelPlan, run_id)
       expect(op!(StandardFlags::Operations::Restart, :tracked_checkout, fresh: true).value).to include(epoch: 2)
     end
+
+    it "refuses Start while a halted plan targets the flag, and lets ResumePlan start it" do
+      run_id = op!(plan_ops::StartPlan, :quick, target: :tracked_checkout).value[:run][:id]
+      op!(plan_ops::HaltPlan, run_id, cause: :harm)
+      expect(op(StandardFlags::Operations::Start, :tracked_checkout).code).to eq(:plan_active)
+      expect(models::Rule.where(key: "tracked_checkout").pick(:status)).to eq("paused")
+      op!(plan_ops::ResumePlan, run_id)
+      expect(models::Rule.where(key: "tracked_checkout").pick(:status)).to eq("running")
+      expect(runs.find(run_id).status).to eq("running")
+    end
+
+    it "starts the plan on the new epoch when a fresh Restart commits after StartPlan read the rule (review L2)" do
+      run_id = op!(plan_ops::StartPlan, :quick, target: :tracked_checkout).value[:run][:id]
+      op!(plan_ops::HaltPlan, run_id)
+      op!(plan_ops::CancelPlan, run_id)
+      restart = nil
+      allow(StandardFlags::Operations::Start).to receive(:call).and_wrap_original do |original, *args, **options|
+        # Another connection, which can't see StartPlan's uncommitted run, restarts the flag first.
+        restart ||= in_thread { StandardFlags::Operations::Restart.call(:tracked_checkout, actor: system_actor, reason: "x", fresh: true) }.value
+        original.call(*args, **options)
+      end
+      result = op(plan_ops::StartPlan, :quick, target: :tracked_checkout)
+      expect(restart.value).to include(fresh: true, epoch: 2)
+      expect(result).to be_success
+      expect(runs.find(result.value[:run][:id])).to have_attributes(status: "running", stage_bps: 500)
+      expect(models::Rule.where(key: "tracked_checkout").pick(:status, :percentage_bps, :exposure_epoch)).to eq([ "running", 500, 2 ])
+    end
   end
 
   it "fails a write the database refuses with :store_error, naming only the error class" do

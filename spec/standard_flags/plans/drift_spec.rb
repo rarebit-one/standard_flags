@@ -108,4 +108,35 @@ RSpec.describe StandardFlags::Operations::AdvancePlan, :plans, registry: PlanHel
       expect(result.errors.first).to end_with("a plan never ramps down, so cancel it or bring the target back to the stage first")
     end
   end
+
+  describe "a fallthrough set to the rollout value (review L3)" do
+    it "holds the plan, saying the flag serves everyone" do
+      run_id = start
+      op!(plan_ops::SetValue, :new_checkout, value: true)
+      expect(actions(tick!)).to eq([ :halted ])
+      expect(current_run(run_id)).to have_attributes(halt_cause: "drift", halt_action: "hold",
+                                                     halt_reason: "flag:new_checkout serves on to every unit through its " \
+                                                                  "fallthrough value, not running at 5% (stage 1); it was " \
+                                                                  "changed outside the plan")
+      expect(audit_rows.last.last[:evidence]).to eq(observed: { status: "running", percentage_bps: 500, fallthrough_value: "on" })
+    end
+
+    it "refuses AdvancePlan, and ResumePlan until it is cleared" do
+      run_id = start
+      op!(plan_ops::SetValue, :new_checkout, value: true)
+      expect(op(described_class, run_id).code).to eq(:target_drift)
+      tick!
+      expect(op(plan_ops::ResumePlan, run_id).errors.first).to include("already serves on to every unit", "starting or resuming")
+      op!(plan_ops::SetValue, :new_checkout, value: nil)
+      op!(plan_ops::ResumePlan, run_id)
+      expect(current_run(run_id).status).to eq("running")
+    end
+
+    it "is no drift when the fallthrough serves another value" do
+      run_id = start
+      op!(plan_ops::SetValue, :new_checkout, value: false)
+      expect(actions(tick!)).to eq([ :baking ])
+      expect(current_run(run_id).status).to eq("running")
+    end
+  end
 end

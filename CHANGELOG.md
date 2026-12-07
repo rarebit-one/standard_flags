@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declared.
 - With a plan declared in `config/flags.rb`, `StandardFlags::HealthCheck`'s
   row also carries plan warnings (halted, stuck or unticked plans).
+- An app that declares no plan and sets no `config.plan_store` never
+  touches a plan store, so a custom `config.runtime_store` works as before.
+  An app with its own runtime store that declares plans should set
+  `config.plan_store` to a store its processes share: by default its runs
+  live in memory, per process.
 
 ### Added
 
@@ -47,9 +52,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (counts only).
   - StartPlan never ramps a target down, refuses while another plan is
     running on the target, supersedes a halted one, and refuses a flag
-    whose fallthrough value already serves the rollout value.
+    whose fallthrough value already serves the rollout value (ResumePlan
+    refuses that too). A running experiment with weights and no percentage
+    splits every unit, so it reads as 10,000 bps and is never ramped down
+    to a first stage.
   - AdvancePlan and ResumePlan refuse (`:target_drift`) a target changed
     outside the plan.
+  - A StartPlan whose `Start` finds the rule already running at the stage
+    (a Restart or Start that committed after it read the rule) carries on,
+    on the rule's current epoch.
   - A pause the target refuses still halts the plan, as a hold, and is
     reported.
   - CancelPlan ends a running or halted plan and leaves its target as it is.
@@ -58,8 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It is single-flight under a lease row taken and given back by single
     statements, so it holds behind transaction-mode poolers. Repeated skips
     and a tick outliving its lease are reported.
-  - A target paused, stopped or ramped outside the plan holds the plan
-    (cause `drift`) instead of being undone.
+  - A target paused, stopped or ramped outside the plan, or a flag whose
+    fallthrough value was set to the rollout value, holds the plan (cause
+    `drift`) instead of being undone. Weights, conditions, cohorts,
+    members and a `Ramp` of the value alone are not watched (see the
+    README).
   - Guards are checked on every tick: a trip halts for harm at once.
   - A stage advances once it has baked, reached `min_sample:` and passed its
     guards. A stage still thin after twice its bake halts.
@@ -80,12 +94,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `plan_tick.standard_flags` counts each tick's actions.
 - **Exposure purges spare plan targets:** a stopped flag that a running or
   halted plan targets keeps its exposures until the plan ends.
-- **Restart spares plan targets too:** `Restart(fresh: true)` is refused
-  (`:plan_active`, naming the plan) while a running or halted plan targets
-  the flag, since a new salt would reshuffle the plan's units mid-plan; and
-  any `Restart` is refused while a halted plan targets it, since a halted
-  plan checks no guards (use `ResumePlan`, or `CancelPlan` first). A
-  same-epoch restart under a running plan goes through.
+- **Restart, Start, Restore and the exposure import spare plan targets
+  too:** `Restart(fresh: true)` is refused (`:plan_active`, naming the
+  plan) while a running or halted plan targets the flag, since a new salt
+  would reshuffle the plan's units mid-plan. `Start`, a same-epoch
+  `Restart` and a restore setting the flag running are refused while a
+  halted plan targets it, since a halted plan checks no guards (use
+  `ResumePlan`, or `CancelPlan` first); the plan's own steps pass by the
+  run they drive. A `Start` or same-epoch restart under a running plan
+  goes through. `Restore` skips plan targets with a note, and
+  `flags:import_exposures APPLY=1` is refused on one
+  (`Exposures::Import::PlanActive`; a dry run names the plan), since
+  imported rows exposed during the stage would count as its evidence.
 - **Plan health warnings** (`Plans.health_warnings`) cover halted plans,
   running plans with a tick error, and running plans not ticked for 30
   minutes. They appear on `StandardFlags::HealthCheck` when plans are
@@ -93,9 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their own.
 - **MCP tools** `list_plans`, `start_plan`, `advance_plan`, `halt_plan`,
   `resume_plan` and `cancel_plan`.
-- **`config.plan_store`**, for a store other than the ActiveRecord one (by
-  default, a `Plans::MemoryStore` when runtime rules live in a
-  `Runtime::MemoryStore`).
+- **`config.plan_store`**, for a store other than the default: the
+  ActiveRecord one when runtime rules live in the ActiveRecord store, else
+  a `Plans::MemoryStore` per runtime store.
 
 ## [0.6.0] - 2026-12-07
 

@@ -879,7 +879,9 @@ lock. Then:
   through `config.authorize`) takes the rule row's lock, which claims take
   first too, so they wait for it and none can deadlock with it. It checks
   that the rule hasn't changed since the source was read (an operation, a
-  fresh restart or a purge in between stops it: run it again), then inserts
+  fresh restart or a purge in between stops it: run it again) and that no
+  running or halted [rollout plan](#restarting-a-plans-target) targets the
+  flag (cancel it first; a dry run names it), then inserts
   each staged row unless the unit already has one (`INSERT … ON CONFLICT DO
   NOTHING`, one statement per batch), keeping its exposed_at as the row's
   exposed_at and first_exposed_at. It writes an audit row,
@@ -1000,7 +1002,7 @@ leaves a draft a draft, so changes can be staged and started together.
 
 | Operation | Scope | Does |
 |-----------|-------|------|
-| `Start` | `flags:write` | Draft or paused → running, after checking everything the rule would serve. |
+| `Start` | `flags:write` | Draft or paused → running, after checking everything the rule would serve. Refused (`:plan_active`) while a halted rollout plan targets the flag ([Restarting a plan's target](#restarting-a-plans-target)). |
 | `Pause` | `flags:write` | Running → paused. A paused rule serves the code default and keeps its settings, so `Start` resumes it. |
 | `Stop(serve:)` | `flags:write` | → stopped, serving `serve:` to everyone (the winner, or the flag's `final:`) until the code drops the flag. |
 | `Ramp(bps:, value: nil)` | `flags:ramp` | Sets the percentage (0–10,000 basis points) and, for modes and experiments, the value it serves. At 10,000 it records `full_since`. |
@@ -1318,7 +1320,8 @@ restore.call(at: Time.utc(2026, 11, 20, 9), keys: %w[new_checkout cohort:staff],
   failure (`:partial_failure`) whose `value` still lists what was applied,
   what failed and why.
 - **Skipped**, with a note: ENV-pinned flags, flags whose
-  [static rule](#rules-in-code) has precedence `:over`, undeclared or
+  [static rule](#rules-in-code) has precedence `:over`, flags a running or
+  halted [rollout plan](#restarting-a-plans-target) targets, undeclared or
   tombstoned keys, flags with no audit history at T, and what the operations don't do
   (un-stop a rule, clear a percentage, change a rule's salt).
 - **`actor:`** names who ran it (the record, as for any operation). The
@@ -1379,6 +1382,16 @@ production:
 
 To run one tick by hand: `bin/rails runner 'StandardFlags::Plans.tick!'`.
 
+Runs live in `config.plan_store`. Left nil, they go to the ActiveRecord
+store (`standard_flags_plan_runs`) when runtime rules live in the
+ActiveRecord store, and otherwise to an in-memory store per runtime store,
+which keeps runs for this process only. An app with its own
+`config.runtime_store` that declares plans should set `config.plan_store`
+to a store every process shares (`StandardFlags::Plans::ActiveRecordStore.new`,
+say). An app that declares no plan and sets no `plan_store` never touches a
+plan store: its operations, purges and restores work as they did before
+plans.
+
 ### Templates
 
 - **`stages:`** must rise, from 1 to 10,000 basis points. Steps are capped
@@ -1438,6 +1451,14 @@ Each transition is an operation pinned to the revision the tick read, so a
 person's change made in between wins. **A halted plan never resumes by
 itself.**
 
+For a flag, drift is the rule's status and percentage, and a fallthrough
+value set to the rollout value (which serves the rollout to every unit,
+whatever the percentage). A plan does not watch the rest of the rule:
+variant weights (`SetWeights`), conditions and segments (`SetConditions`),
+cohorts and members, or a `Ramp` that changes only `value:`. Changing those
+mid-plan changes what the stage serves without holding it; a guard (or, for
+a `log_exposure` flag, the split check) is what notices.
+
 - **Heartbeat.** The tick records when it last looked at each run
   (`last_checked_at`) and why it couldn't move it on (`last_error`: a plan
   removed from the code, a record that is gone, a refused transition). It
@@ -1463,9 +1484,10 @@ A pause goes through `Pause`, so a paused flag serves its code default.
 Each of these writes its own `standard_flags.flag.*` audit row, as the
 plan's actor. For "what it serves now", a flag target counts its
 percentage only while the rule is running: a paused rule serves nothing,
-whatever percentage it has stored. StartPlan refuses a rule whose
-fallthrough value is already the rollout value, because that rule serves it
-to everyone at every stage.
+whatever percentage it has stored; a running experiment with variant
+weights and no percentage splits every unit, so it counts as 10,000.
+StartPlan (and ResumePlan) refuse a rule whose fallthrough value is already
+the rollout value, because that rule serves it to everyone at every stage.
 
 An app record target must answer five questions:
 
@@ -1497,25 +1519,31 @@ stage.
 
 #### Restarting a plan's target
 
-A plan's evidence is its target's units, so `Restart` on a flag a plan
-targets is refused (`:plan_active`, naming the plan and run) when it would
-change them or serve them unwatched:
+A plan's evidence is its target's units, so `Start`, `Restart` and
+`Restore` on a flag a plan targets are refused (`:plan_active`, naming the
+plan and run) when they would change them or serve them unwatched:
 
 - **`fresh: true` while a running or halted plan targets the flag.** A new
   salt would reshuffle who is in the rollout mid-plan, and a resumed plan
   would carry on with different units. Cancel the plan (`CancelPlan`) first;
   a new plan can then start on the new epoch.
-- **Any restart while a halted plan targets the flag.** A halted plan checks
-  no guards, so a restart, even in the same epoch, would serve its rollout
-  with nothing watching. Resume the plan instead (`ResumePlan` restarts a
-  paused flag and checks its guards again), or cancel it first. A stopped
-  flag can only be restarted after the plan is cancelled.
+- **`Start`, or any restart, while a halted plan targets the flag.** A
+  halted plan checks no guards, so starting its flag, even in the same
+  epoch, would serve its rollout with nothing watching while the plan still
+  says it is halted. Resume the plan instead (`ResumePlan` restarts a paused
+  flag and checks its guards again), or cancel it first. A stopped flag can
+  only be restarted after the plan is cancelled. The plan's own steps pass
+  this check by the run they drive, whoever runs them.
+- **`Restore`** skips a flag a running or halted plan targets, with a note,
+  as it skips an ENV-pinned flag.
 
-A same-epoch restart while a **running** plan targets the flag goes through:
-it keeps the units, and the tick still checks the target (a flag back on
-its stage is no drift; anything else holds the plan). Exposure purges spare
-a plan's target in the same way, so its ledger stays whole until the plan
-ends.
+A `Start` or same-epoch restart while a **running** plan targets the flag
+goes through: it keeps the units, and the tick still checks the target (a
+flag back on its stage is no drift; anything else holds the plan). Exposure
+purges spare a plan's target in the same way, so its ledger stays whole
+until the plan ends, and `flags:import_exposures APPLY=1` is refused on it
+(imported rows exposed during the stage would count as the plan's
+evidence; a dry run names the plan).
 
 `HaltPlan` handles a refused pause specially. If the target refuses the
 pause (a flag pinned by ENV, say), the plan still halts, as a hold, with

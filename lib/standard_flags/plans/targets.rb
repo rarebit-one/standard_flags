@@ -39,31 +39,37 @@ module StandardFlags
       def label = "#{FLAG_TARGET}:#{key}"
 
       # What the rule serves: its percentage while it runs, else nothing.
+      # Variant weights with no percentage split every unit (an experiment
+      # after SetVariants and Start), so that reads as 10,000; no percentage
+      # and no weights is no split at all.
       def current_bps
         current = rule
-        current&.running? ? current.percentage_bps || 0 : 0
+        return 0 unless current&.running?
+
+        current.percentage_bps || (current.weights.any? ? Bucket::BUCKETS : 0)
       end
 
+      # A fallthrough set to the rollout value since the stage started is
+      # drift too: the rule then serves the rollout to every unit, whatever
+      # the percentage.
       def drift(stage_bps)
         current = rule
-        return nil if current&.running? && current.percentage_bps == stage_bps
+        everyone = fallthrough_rollout(current)
+        return nil if current&.running? && current.percentage_bps == stage_bps && everyone.nil?
 
-        { status: current&.status || "none", percentage_bps: current&.percentage_bps }
+        observed = { status: current&.status || "none", percentage_bps: current&.percentage_bps }
+        everyone.nil? ? observed : observed.merge(fallthrough_value: everyone)
       end
 
       # A rule whose fallthrough already serves the rollout value to every
       # unit serves it to everyone at every stage, so the plan would ramp
       # (and measure) nothing.
       def check_start!
-        current = rule
-        return unless current&.fallthrough_value
-
-        definition = registry[key]
-        rollout = current.rollout_value || (Runtime.wire(true) if definition&.boolean?)
-        return unless rollout && current.fallthrough_value == rollout
+        rollout = fallthrough_rollout(rule)
+        return unless rollout
 
         raise Operations::Failure.new(:invalid, "#{label} already serves #{rollout} to every unit through its fallthrough " \
-                                                "value; clear it (SetValue value: nil) before starting a plan")
+                                                "value; clear it (SetValue value: nil) before starting or resuming a plan")
       end
 
       def salt
@@ -74,9 +80,12 @@ module StandardFlags
         nil
       end
 
+      # The Start decision reads the rule again after the Ramp (or its
+      # skip), so a Restart that committed meanwhile is seen.
       def apply_bps!(bps, actor:, reason:)
         run(Operations::Ramp, actor, reason, bps: bps) unless rule&.percentage_bps == bps
-        run(Operations::Start, actor, reason) unless rule&.running?
+        forget
+        start!(bps, actor, reason) unless rule&.running?
       end
 
       def halt!(actor:, reason:)
@@ -84,6 +93,14 @@ module StandardFlags
       end
 
       private
+
+      # The rollout value, when the rule's fallthrough serves it too.
+      def fallthrough_rollout(current)
+        return unless current&.fallthrough_value
+
+        rollout = current.rollout_value || (Runtime.wire(true) if registry[key]&.boolean?)
+        rollout if rollout && current.fallthrough_value == rollout
+      end
 
       # Read fresh from the store (not the process cache), so a decision is
       # never made on a rule another process changed a moment ago; kept
@@ -94,8 +111,23 @@ module StandardFlags
         @rule = Runtime.enabled? ? Runtime.store.load.rules.find { |candidate| candidate.key == key } : nil
       end
 
-      def run(operation, actor, reason, **args)
+      def forget
         remove_instance_variable(:@rule) if defined?(@rule)
+      end
+
+      # A Start refused because the rule is already running at `bps` (a
+      # Restart or Start that committed after the read) leaves nothing to
+      # do: the plan carries on with the rule as it is now, on its current
+      # epoch.
+      def start!(bps, actor, reason)
+        run(Operations::Start, actor, reason)
+      rescue Operations::Failure
+        forget
+        raise unless rule&.running? && rule.percentage_bps == bps
+      end
+
+      def run(operation, actor, reason, **args)
+        forget
         result = operation.call(key, actor: actor, reason: reason, registry: registry, **args)
         return result if result.success?
 

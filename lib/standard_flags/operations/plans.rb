@@ -58,9 +58,11 @@ module StandardFlags
         prepare
         authorize!
         @announcements = []
-        value = Plans.store.write do |tx|
-          @tx = tx
-          perform.tap { tx.after_commit { committed } }
+        value = Plans.driving do
+          Plans.store.write do |tx|
+            @tx = tx
+            perform.tap { tx.after_commit { committed } }
+          end
         end
         Result.success(value)
       rescue Failure => e
@@ -131,6 +133,8 @@ module StandardFlags
       def lock_run!
         run = tx.lock_run(@target)
         raise Failure.new(:unknown_run, "no plan run #{@target.inspect}") unless run
+
+        Plans.drive!(run)
         if !@expected_revision.nil? && @expected_revision != run.lock_version
           raise Failure.new(:stale_revision, "plan run #{run.id} is at revision #{run.lock_version}, not " \
                                              "#{@expected_revision}; reload and try again")
@@ -377,7 +381,8 @@ module StandardFlags
     # has drifted (a paused flag's rule is ramped as needed and started
     # again). A target serving more than the stage refuses (:target_drift):
     # a plan never ramps down; cancel the plan, or bring the target back
-    # first. Refused while another run on the target is active.
+    # first. Refused while another run on the target is active, and for a
+    # flag whose fallthrough serves the rollout value (as StartPlan is).
     class ResumePlan < PlanOperation
       arguments
 
@@ -393,6 +398,7 @@ module StandardFlags
           raise Failure.new(:target_drift, "#{Plans.drift_message(run, target, observed)}; a plan never ramps down, so " \
                                            "cancel it or bring the target back to the stage first")
         end
+        target.check_start!
 
         before = run.audit_state
         if run.halt_action == "pause" || observed
