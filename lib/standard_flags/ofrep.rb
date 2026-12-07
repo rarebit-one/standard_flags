@@ -26,8 +26,19 @@ module StandardFlags
 
     # What a request body says: the client attributes it carries, and its
     # `targetingKey` (used only before authentication, for a public
-    # audience's unit).
-    Request = Data.define(:client, :targeting_key)
+    # audience's unit). The targeting key is a unit key, so it is never
+    # printed: inspect, to_s and pp say only whether there is one.
+    Request = Data.define(:client, :targeting_key) do
+      def inspect
+        "#<StandardFlags::OFREP::Request client=#{client.inspect} targeting_key=#{targeting_key.nil? ? 'nil' : '[FILTERED]'}>"
+      end
+      alias_method :to_s, :inspect
+
+      # Data#pretty_print would print every member, the targeting key included.
+      def pretty_print(q)
+        q.text(inspect)
+      end
+    end
 
     module_function
 
