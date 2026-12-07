@@ -1583,7 +1583,11 @@ passes, saying why, on a rule with variant weights (a `log_exposure:` mode
 split between values): units inside the percentage get the weights' pick
 rather than the rollout value, and units outside it get the fallthrough or
 the code default, which can be one of those values, so the served value
-doesn't tell the two sides apart. Use guards for such a plan. A plan
+doesn't tell the two sides apart. The same goes when units outside the
+percentage are served the rollout value too: the rule's fallthrough value,
+else the code default (`default:`, or `platform_default:` for any platform,
+in the current environment), such as `platform_default: { ios: true }` on
+a flag rolling out `true`. Use guards for such a plan. A plan
 without a split check (an app record, a flag that doesn't log exposures,
 or `srm: false`) says why in each transition's evidence (`split_check:`).
 

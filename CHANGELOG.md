@@ -124,7 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A mismatch holds the plan.
   - A rule with variant weights isn't tested (the check passes and says
     why): its percentage serves the weights' pick, not the rollout value,
-    so the served value doesn't tell the two sides apart.
+    so the served value doesn't tell the two sides apart. Nor is a flag
+    whose units outside the percentage are served the rollout value too
+    (its fallthrough value, or a `default:` or `platform_default:` equal to
+    it), which would read them all as hits.
   - A plan without one says why in its transitions' evidence
     (`split_check:`), as does one whose store keeps no first exposures.
   - It decides on the exact counts, but shows them through
