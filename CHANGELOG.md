@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
 ### Upgrade notes
 
+- **The new behaviour is opt-in.** Sticky experiments (`sticky:`),
+  `log_exposure: true`, `config.count_filter`, the experiment operations
+  and the import tooling only act when used. An app with no experiment
+  flag and no `log_exposure:` flag sees no change from 0.5.0, apart from
+  the missing unit key case below. The new migrations are needed only for
+  experiments and exposure logging; without them, the runtime status (and
+  so the health check) warns when a declared flag logs exposures but the
+  store keeps no ledger.
 - **Run the migrations generator and migrate.** `bin/rails g
   standard_flags:migrations` now adds a third, additive migration:
   `standard_flags_exposures`, plus `exposure_epoch` and `exposure_counts`
@@ -38,6 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is kept and sample ratio checks report `unknown_weights`.
 - **Rule audit states** (`audit_state`, so audit rows, events and the MCP
   `rule` object) gain `exposure_epoch` and `description`.
+- **An exposed experiment's variant set is fixed for its epoch.**
+  `SetVariants` is refused once the current epoch has exposures; change
+  the split with `SetWeights`, or start a new epoch with
+  `Restart(fresh: true, weights:)`. `Restart(fresh: true)` is refused for
+  a flag that declares `bucketing:` (its salt is in code); remove the
+  declaration first to re-roll it.
+- **Redaction:** `OFREP::Request` and `Operations::Restore::Plan` no longer
+  print unit keys through `inspect`, `to_s` or `pp`. Code or logs that
+  relied on that output see a targeting-key flag and key counts instead.
 
 ### Added
 
