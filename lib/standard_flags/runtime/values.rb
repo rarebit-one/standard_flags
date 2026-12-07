@@ -135,6 +135,13 @@ module StandardFlags
         history_entries(epoch).any? { |entry| entry.key?("purged_before") }
       end
 
+      # When the latest purge of the epoch's exposures cut off (a Time), or
+      # nil: rows exposed before it were deleted, and an import never brings
+      # them back.
+      def purged_before(epoch = exposure_epoch)
+        history_entries(epoch).filter_map { |entry| entry["purged_before"] && Time.iso8601(entry["purged_before"]) }.max
+      end
+
       # The highest percentage (basis points; no percentage counts as
       # 10,000) the epoch served before its current one, from the marks a
       # change of a sticky experiment's percentage leaves in the weight

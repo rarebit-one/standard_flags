@@ -307,26 +307,74 @@ module StandardFlags
 
       # See Store#import_exposures. Errors from the database are raised as
       # StoreError naming only their class; anything else the block raises
-      # (an app's source failing, say) is raised as it is. Either rolls the
-      # import back.
+      # is raised as it is, and rolls an apply back.
       def import_exposures(rule_id:, epoch:, unit:, dry_run:)
+        return yield ImportCheck.new(self, rule_id, epoch) if dry_run
+
         result = nil
         Models::Record.transaction(requires_new: true) do
           guard("exposure import") { Models::Record.with_connection { |connection| lock_rule_for_claim(connection, rule_id) } }
-          result = yield Importer.new(self, rule_id, epoch, unit)
-          guard("exposure import") { Models::Rule.where(id: rule_id).update_all("exposure_counts = #{RECOUNT}") }
-          raise ::ActiveRecord::Rollback if dry_run
+          importer = Importer.new(self, rule_id, epoch, unit)
+          result = yield importer
+          guard("exposure import") { Models::Rule.where(id: rule_id).update_all("exposure_counts = #{RECOUNT}") } if importer.inserted.positive?
         end
         result
       end
 
-      # One import's writes (see Store#import_exposures). @api private
+      # What a dry run and an apply both read. @api private
+      module ImportReads
+        def count(after: nil)
+          @store.send(:guard, "exposure import") do
+            scope = Models::Exposure.where(rule_id: @rule_id, epoch: @epoch)
+            scope = scope.where(Models::Exposure.arel_table[:exposed_at].gt(after)) if after
+            scope.count
+          end
+        end
+
+        def state
+          @store.send(:guard, "exposure import") do
+            columns = [ EPOCH_COLUMN, :lock_version ]
+            columns << :weight_history if @store.experiment_columns?
+            epoch, lock_version, history = Models::Rule.where(id: @rule_id).pick(*columns)
+            [ epoch, lock_version, Values.deep_freeze(history || []) ]
+          end
+        end
+      end
+
+      # A dry run's reads: the rows the units have, no lock, nothing written.
+      # @api private
+      class ImportCheck
+        include ImportReads
+
+        def initialize(store, rule_id, epoch)
+          @store = store
+          @rule_id = rule_id
+          @epoch = epoch
+        end
+
+        def insert(rows)
+          return {} if rows.empty?
+
+          found = @store.send(:guard, "exposure import") do
+            Models::Exposure.where(rule_id: @rule_id, epoch: @epoch, unit_key: rows.map(&:first))
+                            .pluck(:unit_key, :value, :exposed_at).to_h { |unit_key, value, at| [ unit_key, [ value, at, false ] ] }
+          end
+          rows.to_h { |unit_key, value, at| [ unit_key, found.fetch(unit_key) { [ value, at, true ] } ] }
+        end
+      end
+
+      # An apply's writes, inside its locked transaction. @api private
       class Importer
+        include ImportReads
+
+        attr_reader :inserted
+
         def initialize(store, rule_id, epoch, unit)
           @store = store
           @rule_id = rule_id
           @epoch = epoch
           @unit = unit
+          @inserted = 0
         end
 
         def insert(rows)
@@ -336,18 +384,20 @@ module StandardFlags
             sql, binds = @store.send(:import_sql, @rule_id, @epoch, @unit, rows)
             Models::Record.with_connection do |connection|
               connection.exec_query(sql, "StandardFlags exposure import", binds, prepare: false).cast_values.to_h do |unit_key, value, at, inserted|
+                @inserted += 1 if inserted
                 [ unit_key, [ value, at, inserted ] ]
               end
             end
           end
         end
 
-        def count(after: nil)
-          @store.send(:guard, "exposure import") do
-            scope = Models::Exposure.where(rule_id: @rule_id, epoch: @epoch)
-            scope = scope.where(Models::Exposure.arel_table[:exposed_at].gt(after)) if after
-            scope.count
-          end
+        # For the audit row, as a write's transaction gives them.
+        def isolated(&)
+          Models::Record.transaction(requires_new: true, &)
+        end
+
+        def after_commit(&)
+          Models::Record.current_transaction.after_commit(&)
         end
       end
 

@@ -848,10 +848,10 @@ StandardFlags::Operations::ImportExperiment.call(
 ```
 
 ```sh
-bin/rails flags:import_exposures SOURCE=hero_ledger                     # dry run: imports, reports, rolls back
-bin/rails flags:import_exposures SOURCE=hero_ledger APPLY=1
-bin/rails flags:import_exposures SOURCE=hero_ledger SINCE=2026-12-01T00:00:00Z APPLY=1   # the rows written since
-bin/rails flags:import_exposures SOURCE=hero_ledger                     # confirming dry run: 0 inserted, verified
+bin/rails flags:import_exposures SOURCE=hero_ledger                     # dry run: reads and reports, writes nothing
+bin/rails flags:import_exposures SOURCE=hero_ledger APPLY=1 REASON="move from the old engine"
+bin/rails flags:import_exposures SOURCE=hero_ledger SINCE=2026-12-01T00:00:00Z APPLY=1 REASON="delta"   # the rows written since
+bin/rails flags:import_exposures SOURCE=hero_ledger                     # confirming dry run: would insert 0, verified
 ```
 
 **ImportExperiment** (`flags:write`) creates the rule as it was: hash
@@ -864,27 +864,46 @@ salt (so `Restart(fresh: true)`, which would re-roll it, is refused too),
 the store has the exposures and experiment columns migrations, and the flag
 has no stored rule yet. Audited as `standard_flags.flag.imported`.
 
-**The exposure import** inserts each source row unless the unit already
-has one (`INSERT … ON CONFLICT DO NOTHING`, `BATCH=` rows per statement,
-1,000 by default), keeping its exposed_at as the row's exposed_at and
-first_exposed_at, so importing again inserts nothing and `SINCE=` adds only
-what is newer (a relation is filtered on its `exposed_at` column; the block
-gets the cutoff too). The whole import runs in one transaction holding the
-rule row's lock: claims on that experiment wait for it (a dry run's too),
-and none can deadlock with it. A dry run, or a source that raises, rolls
-it all back. Both sides' rows are sorted in memory, one short string each.
+**The exposure import** first reads the whole source (`BATCH=` rows at a
+time, 1,000 by default), checks it and stages it in memory, holding no
+lock. Then:
+
+- **A dry run** (the default) reads the ledger's rows for the staged units,
+  a batch per query. It takes no lock and writes nothing, so it is safe on
+  a serving rule, and reports what applying would do ("would insert").
+- **`APPLY=1`** (with `REASON=`, as `Actor.system("rake")`; `flags:write`
+  through `config.authorize`) takes the rule row's lock, which claims take
+  first too, so they wait for it and none can deadlock with it. It checks
+  that the rule hasn't changed since the source was read (an operation, a
+  fresh restart or a purge in between stops it: run it again), then inserts
+  each staged row unless the unit already has one (`INSERT … ON CONFLICT DO
+  NOTHING`, one statement per batch), keeping its exposed_at as the row's
+  exposed_at and first_exposed_at. It writes an audit row,
+  `standard_flags.flag.exposures_imported` (source, epoch, cutoff, totals,
+  both digests and whether it verified; no unit key and no count per
+  value), rebuilds the rule's counts if anything was inserted, and commits,
+  all in one transaction. Claims wait for that step only. Anything raised
+  rolls it back. `exposures_imported.standard_flags` follows the commit.
+
+So importing again inserts nothing (and leaves the rule row alone), and
+`SINCE=` adds only what is newer (a relation is filtered on its
+`exposed_at` column; the block gets the cutoff too). Rows exposed before
+the epoch's latest retention purge are rejected, never brought back.
 
 The report never shows a unit key:
 
-- rows read, inserted, already present (the same row), conflicting (the
-  unit holds a different row, which is never overwritten), duplicated in
-  the source and rejected (a blank key, a value the flag doesn't declare,
-  no exposed_at), the rejected listed by time and value;
-- the ledger's rows in the epoch, and how many no source row matched
-  (claims made since the cut-over, say);
+- rows read, inserted (or would be), already present (the same row),
+  conflicting (the unit holds a different row, which is never overwritten),
+  duplicated in the source and rejected (a blank key, a value the flag
+  doesn't declare, no exposed_at, one more than 5 minutes in the future, or
+  one a purge deleted), the rejected listed by time and value;
+- the ledger's rows in the epoch (after the cutoff), and how many of them
+  no source row matched (claims made since the cut-over, say);
 - counts per value of the source and of the ledger's rows for the same
-  units, through `config.count_filter` (when it suppresses a cell, the
-  totals are left out too);
+  units, through `config.count_filter`. When it suppresses a cell, the
+  totals, the assignment counts, the counts in the problems and every
+  listing are left out too, so none gives the cell back; query the ledger
+  for the rows;
 - a SHA-256 of each side: each row as the JSON array
   `["unit_key","value","2026-11-04T04:13:02.123456Z"]` (UTC, microseconds)
   plus a newline, the lines sorted bytewise. Equal digests mean the ledger
@@ -893,11 +912,22 @@ The report never shows a unit key:
 - every row whose value isn't what the rule's buckets assign under the
   weights in force at its exposed_at, and those exposed before the first
   period, listed by time, value and expected value. They are imported all
-  the same: the unit was served that value and keeps it. A `log_exposure:`
-  flag, a rule with a percentage, or a weight history with an unknown
-  period isn't checked, and the report says why.
+  the same: the unit was served that value and keeps it. Only a plain split
+  is checked: a `log_exposure:` flag, a rule with a percentage, conditions,
+  segments, members or cohorts, an unknown hash version, or a weight history
+  with an unknown period isn't, and the report says why.
 
 It exits 1 unless the digests match and nothing was rejected.
+
+**Memory.** The staged rows and both sides' digest lines are held to sort
+them: measured at up to about 0.9 KB per row (RSS grew 180 MB over a first
+200,000-row run, uncollected batch arrays included), so expect a few hundred
+MB at a million. On local Postgres that run took about 4 s as a dry run and
+17 s applied; the rule's lock is held only for the apply's write.
+Count the old table first. For ledgers much larger than that, compute the
+ledger side's digest in SQL with the same definition
+(`encode(sha256(convert_to(string_agg(line, '' ORDER BY line COLLATE "C"), 'UTF8')), 'hex')`),
+and import in `SINCE=` windows, each its own verified run.
 
 **Upgrading.** Until the exposures migration has run, the store reports
 no ledger. Experiments then serve as they did before (hashed on every read,
@@ -1113,6 +1143,7 @@ state before and after, without members, and publishes one event:
 | `standard_flags.flag.started` / `.paused` / `.stopped` | Start, Pause, Stop |
 | `standard_flags.flag.ramped` / `.variants_set` / `.value_set` / `.conditions_set` | Ramp, SetVariants, SetValue, SetConditions |
 | `standard_flags.flag.weights_set` / `.restarted` / `.described` / `.imported` | SetWeights, Restart (with `fresh` and `epoch`), SetDescription, ImportExperiment (with the weight history) |
+| `standard_flags.flag.exposures_imported` | `flags:import_exposures APPLY=1`: source, epoch, cutoff, totals, both digests, `verified` (no unit key, no count per value) |
 | `standard_flags.flag.members_added` / `.members_removed` | AddMembers, RemoveMembers on a rule |
 | `standard_flags.cohort.created` / `.archived` / `.attached` / `.detached` | the cohort operations |
 | `standard_flags.cohort.members_added` / `.members_removed` | AddMembers, RemoveMembers on a cohort |
@@ -2616,7 +2647,7 @@ checks therefore agree on what breaks a shipped build.
 | `bin/rails flags:restore AT=` | Rules and memberships as they were at `AT`, from the audit log; a dry run unless `APPLY=1` ([Restore](#restore)). |
 | `bin/rails flags:exposures:reconcile [KEYS=a,b]` | Rebuilds each rule's `exposure_counts` from the exposure ledger and prints the rules that had drifted ([Experiments and exposures](#experiments-and-exposures)). |
 | `bin/rails flags:exposures:purge` | Deletes stopped rules' exposures past `config.exposure_retention`; never a running or paused rule's. |
-| `bin/rails flags:import_exposures SOURCE= [SINCE=] [DRY_RUN=1 \| APPLY=1] [BATCH=]` | Copies an existing exposure ledger (`config.exposure_source`) into its flag's current epoch and prints a verification report; a dry run unless `APPLY=1`, exits 1 unless verified ([Importing an experiment](#importing-an-experiment)). |
+| `bin/rails flags:import_exposures SOURCE= [SINCE=] [DRY_RUN=1 \| APPLY=1 REASON=] [BATCH=]` | Copies an existing exposure ledger (`config.exposure_source`) into its flag's current epoch and prints a verification report; a read-only dry run unless `APPLY=1` (audited), exits 1 unless verified ([Importing an experiment](#importing-an-experiment)). |
 | `bin/rails flags:refs` | Scans `config.refs_paths` (default `app lib config`) for `on?(:k`, `off?(:k`, `mode(:k`, `variant(:k`, `evaluate(:k`, `requires_flag :k` and string keys. Exits non-zero for undeclared or tombstoned keys; warns for declared flags nothing reads. Run it in CI. |
 | `bin/rails standard_flags:manifest` | Writes `config/flags.manifest.json` (version 2): audiences, and per flag its wire names per audience, kind, type, values, defaults, `min_client` and lifecycle; tombstones with their deprecated wires. Deterministic. Commit it ([The manifest](#the-manifest-version-2)). |
 | `bin/rails standard_flags:manifest:check BASE= [BASE_OPTIONAL=1]` | Exits 1 when the committed manifest is stale or missing. Exits 2 when a wire the baseline told a client is gone without a tombstone, a wire changed type, a public audience went private, `BASE` is unavailable, or a manifest can't be read ([Checking it in server CI](#checking-it-in-server-ci)). |
@@ -2645,6 +2676,7 @@ checks therefore agree on what breaks a shipped build.
 | `purge.standard_flags` | Memberships purged (counts). |
 | `exposure.standard_flags` | Asking claimed a unit's exposure (key, unit, value, epoch; never the unit key). Not fired for an exposure that already stood. |
 | `exposures_reconciled.standard_flags` / `exposures_purged.standard_flags` | `flags:exposures:reconcile` corrected counts / exposures were purged (counts). |
+| `exposures_imported.standard_flags` | `flags:import_exposures APPLY=1` committed (source, epoch, cutoff, totals, `verified`). |
 | `evaluation_tracking_failed.standard_flags` | Writing `last_evaluated_at` failed; it is retried. |
 | `report_registry_full.standard_flags` | The once-per-process report registry reached its cap (1,000 entries); new warnings are no longer reported in this process. |
 

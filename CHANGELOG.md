@@ -150,22 +150,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   epoch 1, and the weight history it served (`since:` and `history:`), so
   sample ratio checks test each period against its own weights. Audited as
   `standard_flags.flag.imported`.
-- **`flags:import_exposures SOURCE= [SINCE=] [DRY_RUN=1 | APPLY=1]
-  [BATCH=]`** (`Exposures::Import`) copies an app's existing ledger, named
-  with `config.exposure_source` (an ActiveRecord relation read in batches,
-  or any Enumerable of rows), into the flag's current epoch: batched
-  `INSERT … ON CONFLICT DO NOTHING`, exposed_at kept as exposed_at and
-  first_exposed_at, in one transaction holding the rule row's lock that a
-  dry run (the default) rolls back. `SINCE=` copies only newer rows. It
-  prints a verification report with no unit key: rows inserted, already
+- **`flags:import_exposures SOURCE= [SINCE=] [DRY_RUN=1 | APPLY=1
+  REASON=] [BATCH=]`** (`Exposures::Import`) copies an app's existing
+  ledger, named with `config.exposure_source` (an ActiveRecord relation
+  read in batches, or any Enumerable of rows), into the flag's current
+  epoch. The source is read and staged with no lock held. A dry run (the
+  default) then only reads the ledger: no lock, nothing written. `APPLY=1`
+  takes the rule row's lock, checks the rule hasn't changed meanwhile, and
+  in one transaction runs batched `INSERT … ON CONFLICT DO NOTHING`
+  (exposed_at kept as exposed_at and first_exposed_at), writes the audit
+  row `standard_flags.flag.exposures_imported` (totals and digests, no unit
+  keys), and recounts if it inserted anything; `exposures_imported.standard_flags`
+  follows the commit. `SINCE=` copies only newer rows. Rows a retention
+  purge deleted, or dated in the future, are rejected. It prints a
+  verification report with no unit key: rows inserted (or that would be),
   present, conflicting, duplicated and rejected; counts per value of the
-  source and of the ledger's rows for the same units (through
-  `count_filter`); a SHA-256 of each side over the sorted rows; and the
-  rows whose value isn't what the rule's buckets assign under the weights
-  at their exposed_at. Exits 1 unless the digests match with nothing
-  rejected.
+  source and of the ledger's rows for the same units, through
+  `count_filter`, which also hides the totals and listings when it
+  suppresses a cell; a SHA-256 of each side over the sorted rows; and the
+  rows whose value isn't what a plain split's buckets assign under the
+  weights at their exposed_at. Exits 1 unless the digests match with
+  nothing rejected.
 - Store interface: `import_exposures(rule_id:, epoch:, unit:, dry_run:)`
-  (optional), in both stores.
+  (optional), in both stores; `Rule#purged_before`.
 
 ### Changed
 

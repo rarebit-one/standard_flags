@@ -29,7 +29,7 @@ RSpec.describe StandardFlags::Exposures::Import, registry: OperationHelpers::REG
   end
 
   def run(**options)
-    described_class.call("hero_ledger", **options)
+    described_class.call("hero_ledger", reason: "spec", **options)
   end
 
   def ledger
@@ -71,7 +71,7 @@ RSpec.describe StandardFlags::Exposures::Import, registry: OperationHelpers::REG
       expect(ledger).to eq(before)
     end
 
-    it "rolls a dry run back, after reporting what it would write" do
+    it "writes nothing in a dry run, after reporting what it would write" do
       report = run
       expect([ report.dry_run, report.inserted, report.ledger_digest, report.verified? ]).to eq([ true, 240, expected["sha256"], true ])
       expect(store.exposure_rows(:imported_hero)).to be_empty
@@ -113,7 +113,7 @@ RSpec.describe StandardFlags::Exposures::Import, registry: OperationHelpers::REG
                               "sha256 source: #{expected['sha256']}", "verified: the ledger holds exactly",
                               "240 rows checked", "2 hold another value", "mismatch: #{expected['mismatched_at'].first} holds")
       expect(text).not_to include("visitor-")
-      expect(run.render).to include("(dry run, rolled back)", "240 already present")
+      expect(run.render).to include("(dry run, nothing written)", "would insert 0", "240 already present", "the ledger would hold exactly")
     end
   end
 
@@ -141,11 +141,11 @@ RSpec.describe StandardFlags::Exposures::Import, registry: OperationHelpers::REG
       expect(ledger[key]).to eq([ other, at ]) # never overwritten
     end
 
-    it "counts ledger rows no source row matched" do
+    it "counts ledger rows no source row matched, now in a dry run and after an apply" do
       store.put_exposure(:imported_hero, unit: :account, unit_key: "claimed-in-the-gem", value: "control")
       source(rows.first(10))
-      report = run
-      expect([ report.ledger_rows, report.ledger_only, report.verified? ]).to eq([ 11, 1, true ])
+      expect(run.to_h.slice(:ledger_rows, :ledger_only, :inserted)).to eq(ledger_rows: 1, ledger_only: 1, inserted: 10)
+      expect(run(apply: true).to_h.slice(:ledger_rows, :ledger_only, :inserted)).to eq(ledger_rows: 11, ledger_only: 1, inserted: 10)
     end
 
     it "lists rows exposed before the first period" do
@@ -156,7 +156,125 @@ RSpec.describe StandardFlags::Exposures::Import, registry: OperationHelpers::REG
     end
   end
 
+  describe "config.count_filter and the listings" do
+    it "leaves out every listing and count that could give a suppressed cell back" do
+      early = rows.select { |_, _, at| Time.iso8601(at) < Time.iso8601(fixture["periods"].last["since"]) }.first(7)
+      edited = early.each_with_index.map { |(key, value, at), i| [ key, i < 2 ? "privacy" : value, at ] } # privacy weighs 0 then
+      source(edited + [ [ "x1", "retired", early.first.last ] ])
+      StandardFlags.config.count_filter = ->(counts, **) { counts.transform_values { |n| n < 3 ? nil : n } }
+      report = run
+      expect([ report.mismatches, report.rejected ]).to eq([ 2, 1 ])
+      text = report.render
+      expect(text).to include("privacy: suppressed / suppressed", "listings hidden: config.count_filter suppressed a count",
+                              "NOT verified: rows rejected", "assignment: checked; counts hidden")
+      expect(text).not_to match(/mismatch:|rejected \(|\d+ rows rejected|holds privacy/)
+    end
+  end
+
+  describe "rows a retention purge deleted" do
+    before do
+      source
+      run(apply: true)
+      op!(StandardFlags::Operations::Stop, :imported_hero, serve: "control")
+      StandardFlags.config.exposure_retention = 0
+    end
+
+    it "are rejected, never brought back, and the run doesn't verify" do
+      cutoff = Time.now.utc + 1
+      expect(StandardFlags::Runtime.purge_exposures!(now: cutoff)).to eq(imported_hero: 240)
+      report = run(apply: true) # was: inserted 240, verified
+      expect(report.to_h.slice(:read, :inserted, :rejected)).to eq(read: 240, inserted: 0, rejected: 240)
+      expect([ report.verified?, store.exposure_rows(:imported_hero).size ]).to eq([ false, 0 ])
+      expect(report.listed.map(&:reason).uniq).to eq([ :purged ])
+      expect(report.render).to include("rejected (purged)")
+    end
+
+    it "still imports rows exposed after the purge's cutoff" do
+      StandardFlags::Runtime.purge_exposures!(now: Time.now.utc + 1)
+      later = (Time.now.utc + 60).iso8601(6)
+      source([ [ "after-the-purge", "control", later ] ])
+      expect(run(apply: true).to_h.slice(:inserted, :rejected)).to eq(inserted: 1, rejected: 0)
+    end
+  end
+
+  describe "the audit record of an apply" do
+    before { source }
+
+    it "is written with totals and digests, never a unit key or a count per value, and an event follows the commit" do
+      instrumented = []
+      subscriber = ActiveSupport::Notifications.subscribe("exposures_imported.standard_flags") { |*, payload| instrumented << payload }
+      events = events_during { run(apply: true) }
+      name, payload = events.find { |event, _| event == described_class::EVENT }
+      expect(name).to eq("standard_flags.flag.exposures_imported")
+      expect(payload).to include(actor_label: "system:import", reason: "spec", key: "imported_hero", source: "hero_ledger", epoch: 1,
+                                 since: nil, read: 240, inserted: 240, present: 0, conflicting: 0, duplicates: 0, rejected: 0,
+                                 source_digest: expected["sha256"], ledger_digest: expected["sha256"], verified: true)
+      expect(payload.keys).not_to include(:source_counts, :ledger_counts, :listed)
+      expect(payload.inspect).not_to include("visitor-")
+      expect(instrumented.map { |p| p.slice(:key, :inserted, :verified) }).to eq([ { key: "imported_hero", inserted: 240, verified: true } ])
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+    end
+
+    it "is not written by a dry run" do
+      expect(events_during { run }.map(&:first)).not_to include(described_class::EVENT)
+    end
+
+    it "needs a reason, and an actor the policy allows" do
+      expect { described_class.call("hero_ledger", apply: true) }.to raise_error(ArgumentError, /needs a reason/)
+      StandardFlags.config.authorize = ->(*) { false }
+      expect { run(apply: true) }.to raise_error(ArgumentError, /may not flags:write :imported_hero/)
+      expect(run.inserted).to eq(240) # a dry run reads only
+    end
+  end
+
+  describe "a rule that changes while the source is read" do
+    it "stops an apply, writing nothing, and doesn't trouble a dry run" do
+      described = false
+      source do |_since|
+        op!(StandardFlags::Operations::SetDescription, :imported_hero, description: "moved") unless described
+        described = true
+        rows
+      end
+      expect { run(apply: true) }.to raise_error(described_class::Changed, /changed while the source was read/)
+      expect(store.exposure_rows(:imported_hero)).to be_empty
+      expect(run(apply: true).inserted).to eq(240)
+    end
+  end
+
+  describe "delta mode" do
+    it "never counts ledger rows from before the cutoff as matched (ledger_only stays whole)" do
+      cutoff = Time.iso8601(expected["delta_after"])
+      key, value, = rows.last
+      store.put_exposure(:imported_hero, unit: :account, unit_key: key, value: (fixture["variants"] - [ value ]).first, exposed_at: cutoff - 3_600)
+      source([ [ key, value, (cutoff + 60).iso8601(6) ] ])
+      report = run(since: cutoff, apply: true)
+      expect(report.to_h.slice(:conflicting, :ledger_rows, :ledger_only)).to eq(conflicting: 1, ledger_rows: 0, ledger_only: 0) # was -1
+    end
+  end
+
+  describe "exposure times in the future" do
+    it "rejects one beyond a small skew, and takes one within it" do
+      source([ [ "next-year", "control", (Time.now.utc + (365 * 86_400)).iso8601 ], [ "a-minute-on", "control", (Time.now.utc + 60).iso8601 ] ])
+      report = run(apply: true)
+      expect([ report.inserted, report.rejected, report.listed.select { |entry| entry.expected.nil? }.map(&:reason) ])
+        .to eq([ 1, 1, [ :future_exposed_at ] ])
+    end
+  end
+
   describe "the assignment check" do
+    it "doesn't check a rule with conditions, members or an unknown hash version" do
+      source(rows.first(3))
+      store.put_rule(:imported_hero, conditions: { "platforms" => [ "ios" ] })
+      expect(run.unchecked).to eq("the rule has conditions or segments")
+      store.put_rule(:imported_hero, conditions: {})
+      store.add_member(rule: :imported_hero, unit: :account, unit_key: "m1", value: "control")
+      expect(run.unchecked).to eq("the rule has members or cohorts")
+      store.remove_member(rule: :imported_hero, unit: :account, unit_key: "m1")
+      store.put_rule(:imported_hero, hash_version: 3)
+      expect(run.unchecked).to eq("hash version 3 is unknown")
+    end
+
     it "recomputes a version 2 rule's variants too" do
       op!(StandardFlags::Operations::SetVariants, :home_hero, weights: { "control" => 5_000, "savings" => 5_000 })
       op!(StandardFlags::Operations::Start, :home_hero)
@@ -275,11 +393,11 @@ RSpec.describe StandardFlags::Exposures::Import, registry: OperationHelpers::REG
     end
 
     it "dry-runs by default, applies with APPLY=1, and takes SINCE= and BATCH=" do
-      expect { task("SOURCE" => "hero_ledger", "DRY_RUN" => "1") }.to output(/dry run, rolled back.*verified:/m).to_stdout
+      expect { task("SOURCE" => "hero_ledger", "DRY_RUN" => "1") }.to output(/dry run, nothing written.*would insert 240.*verified:/m).to_stdout
       expect(store.exposure_rows(:imported_hero)).to be_empty
-      expect { task("SOURCE" => "hero_ledger", "APPLY" => "1", "BATCH" => "100") }.to output(/\(applied\)/).to_stdout
+      expect { task("SOURCE" => "hero_ledger", "APPLY" => "1", "REASON" => "spec", "BATCH" => "100") }.to output(/\(applied\)/).to_stdout
       expect(store.exposure_rows(:imported_hero).size).to eq(240)
-      expect { task("SOURCE" => "hero_ledger", "SINCE" => expected["delta_after"]) }.to output(/rows after .*0 inserted/m).to_stdout
+      expect { task("SOURCE" => "hero_ledger", "SINCE" => expected["delta_after"]) }.to output(/rows after .*would insert 0/m).to_stdout
     end
 
     it "exits 1 when the copy doesn't verify" do
