@@ -87,7 +87,7 @@ RSpec.describe StandardFlags::Plans, :plans, registry: PlanHelpers::REGISTRY do
     it "pauses the flag when a guard trips mid-bake, so the code default serves" do
       walk_to(:tripped)
       expect(run).to have_attributes(halt_action: "pause", halt_cause: "harm",
-                                     halt_reason: "guard :error_rate tripped: 20/100 = 20.00% (ceiling 5.00%)")
+                                     halt_reason: "guard :error_rate tripped: 20/100 = 20.00% (ceiling 5.00%; not sequential)")
       expect(rule.status).to eq("paused")
       expect(StandardFlags.evaluate(:new_checkout, for: for_account("acct-1")).rule_id).to be_nil
     end
@@ -127,7 +127,8 @@ RSpec.describe StandardFlags::Plans, :plans, registry: PlanHelpers::REGISTRY do
       expect(advanced[:evidence]).to eq(
         sample: 77,
         verdicts: [ { guard: :error_rate, status: :pass, counts: { trials: 300, events: 3 },
-                      detail: "3/300 = 1.00% (ceiling 5.00%)", sequential: false } ]
+                      detail: "3/300 = 1.00% (ceiling 5.00%; not sequential)", sequential: false } ],
+        split_check: "not applicable: :new_checkout doesn't log exposures"
       )
     end
 
@@ -178,7 +179,7 @@ RSpec.describe StandardFlags::Plans, :plans, registry: PlanHelpers::REGISTRY do
       expect(actions(tick!)).to eq([ :halted ])
       refusal = "pause :new_checkout failed: flag :new_checkout is pinned by STANDARD_FLAGS_NEW_CHECKOUT; unset it to change the flag here"
       expect(current_run(run_id)).to have_attributes(status: "halted", halt_action: "hold", halt_cause: "harm",
-                                                     halt_reason: "guard :error_rate tripped: 50/100 = 50.00% (ceiling 5.00%) " \
+                                                     halt_reason: "guard :error_rate tripped: 50/100 = 50.00% (ceiling 5.00%; not sequential) " \
                                                                   "(pause refused: #{refusal})")
       expect(plan_rows.last.last[:evidence]).to include(pause_refused: refusal)
       expect(reports.map { |error, _| error.class }).to eq([ described_class::Halted ])

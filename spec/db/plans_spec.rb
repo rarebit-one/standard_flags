@@ -92,8 +92,9 @@ RSpec.describe "rollout plans on Postgres", :db, :plans, registry: PlanHelpers::
                                 "before" => include("status" => "running"), "after" => include("status" => "halted"))
       expect(halted["evidence"]).to eq("sample" => 10, "verdicts" => [ { "guard" => "error_rate", "status" => "pass",
                                                                        "counts" => { "trials" => 400, "events" => 4 },
-                                                                       "detail" => "4/400 = 1.00% (ceiling 5.00%)",
-                                                                       "sequential" => false } ])
+                                                                       "detail" => "4/400 = 1.00% (ceiling 5.00%; not sequential)",
+                                                                       "sequential" => false } ],
+                                     "split_check" => "not applicable: :new_checkout doesn't log exposures")
     end
   end
 

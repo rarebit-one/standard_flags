@@ -41,7 +41,7 @@ module PlanHelpers
     end
   end
 
-  ERROR_RATE = { name: :error_rate, max_rate: 0.05, min_trials: 20, counts: lambda { |_stage|
+  ERROR_RATE = { name: :error_rate, test: :threshold, max_rate: 0.05, min_trials: 20, counts: lambda { |_stage|
     PlanHelpers::METRICS[:hook]&.call
     PlanHelpers::METRICS.fetch(:counts)
   } }.freeze
@@ -54,6 +54,18 @@ module PlanHelpers
     plan :quick, stages: [ 500, 10_000 ], bake: 600
     plan :canary, target: :rollout, stages: [ 100, 1_000, 10_000 ], bake: 3_600, min_sample: 10,
                   guards: [ PlanHelpers::ERROR_RATE ], on_halt: { thin: :pause }
+  end
+
+  # A flag that logs exposures (and one that doesn't), for the split check.
+  SPLIT_REGISTRY = proc do
+    unit :account, from: ->(ctx) { ctx.account }
+    flag :logged_checkout, owner: "payments", remove_by: "2099-01-01", final: true, unit: :account, log_exposure: true
+    flag :legacy_logged, owner: "payments", remove_by: "2099-01-01", final: true, unit: :account, log_exposure: true,
+                         bucketing: { version: 1, salt: "legacy-logged" }
+    flag :quiet_checkout, owner: "payments", remove_by: "2099-01-01", final: true, unit: :account
+    plan :wide, stages: [ 1_000, 5_000, 10_000 ], bake: 3_600
+    plan :ramp, stages: [ 100, 1_000, 5_000, 10_000 ], bake: 3_600
+    plan :unchecked, stages: [ 1_000, 5_000, 10_000 ], bake: 3_600, srm: false
   end
 
   def self.reset!
