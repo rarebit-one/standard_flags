@@ -186,6 +186,74 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
     end
   end
 
+  describe "a rule with variant weights", registry: proc {
+    instance_eval(&PlanHelpers::SPLIT_REGISTRY)
+    mode :logged_gates, owner: "platform", preset: :sensor, unit: :account, log_exposure: true
+  } do
+    # A clean 10% stage whose percentage splits between on and sensor: half
+    # its units are served the stored rollout value (on), so the rollout
+    # share would read 5%, not 10%.
+    it "passes, saying why, instead of reading the weights' split as a mismatch" do
+      store.put_rule(:logged_gates, status: :paused, rollout_value: "on", variant_weights: { "on" => 5_000, "sensor" => 5_000 })
+      id = start(:wide, :logged_gates)
+      settle
+      units("g", 4_000).each { |key| StandardFlags.evaluate(:logged_gates, for: for_account(key)) }
+      StandardFlags::Memo.clear!
+      served = store.first_seen_counts(rule_id: store.rule(:logged_gates).id, epoch: 1, since: Time.at(0))
+      expect(served.fetch("on").fdiv(4_000)).to be_within(0.02).of(0.05) # what the old check tested against 10%
+      target = StandardFlags::Plans::FlagTarget.new(:logged_gates, registry: StandardFlags.registry)
+      verdict = described_class.new(run(id)).check(StandardFlags::Plans::Stage.new(run_id: id, plan: nil, target: target, index: 0,
+                                                                                   bps: 0, started_at: run(id).stage_started_at))
+      expect(verdict).to have_attributes(status: :pass, counts: nil,
+                                         detail: "not applicable: the rule splits its percentage by variant weights, so a " \
+                                                 "served value doesn't say whether a unit is in it")
+      travel 3_601
+      expect(actions(tick!)).to eq([ :advanced ])
+    end
+  end
+
+  describe "a default that serves the rollout value outside the percentage", registry: proc {
+    instance_eval(&PlanHelpers::SPLIT_REGISTRY)
+    flag :ios_checkout, owner: "payments", remove_by: "2099-01-01", final: true, unit: :account, log_exposure: true,
+                        expose: [ :web ], platform_default: { ios: true }
+    mode :logged_gates, owner: "platform", preset: :sensor, unit: :account, log_exposure: true, default: :on
+  } do
+    def verdict_for(id, key)
+      target = StandardFlags::Plans::FlagTarget.new(key, registry: StandardFlags.registry)
+      described_class.new(run(id)).check(StandardFlags::Plans::Stage.new(run_id: id, plan: nil, target: target, index: 0, bps: 0,
+                                                                         started_at: run(id).stage_started_at))
+    end
+
+    # A clean 10% stage with only iOS traffic: every unit outside the
+    # percentage is served on by platform_default, so all read as hits.
+    it "passes, naming the platform default, instead of reading every iOS unit as a hit" do
+      id = start(:wide, :ios_checkout)
+      settle
+      units("i", 1_000).each { |key| StandardFlags.on?(:ios_checkout, for: for_account(key, client: { platform: "ios" })) }
+      StandardFlags::Memo.clear!
+      expect(store.first_seen_counts(rule_id: store.rule(:ios_checkout).id, epoch: 1, since: Time.at(0))).to eq("on" => 1_000)
+      expect(verdict_for(id, :ios_checkout)).to have_attributes(
+        status: :pass, counts: nil,
+        detail: "not applicable: units outside the percentage are served on too (its code default for ios), so a served " \
+                "value doesn't say whether a unit is in it"
+      )
+      travel 3_601
+      expect(actions(tick!)).to eq([ :advanced ])
+    end
+
+    it "passes, naming the code default, when default: is the rollout value" do
+      store.put_rule(:logged_gates, status: :paused, rollout_value: "on")
+      id = start(:wide, :logged_gates)
+      expect(verdict_for(id, :logged_gates).detail).to include("served on too (its code default)")
+    end
+
+    it "still tests when a fallthrough value serves another value, whatever the default" do
+      store.put_rule(:logged_gates, status: :paused, rollout_value: "on", fallthrough_value: "off")
+      id = start(:wide, :logged_gates)
+      expect(verdict_for(id, :logged_gates).detail).to start_with("0 of 0 units first seen")
+    end
+  end
+
   describe "a plan without one" do
     let(:audit_rows) { [] }
 

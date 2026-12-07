@@ -25,6 +25,16 @@ module StandardFlags
     # α = 0.001, valid under continuous monitoring. Nothing is tested at
     # 100%, where there is no other side.
     #
+    # Nor on a rule with variant weights (a mode split between values):
+    # units inside the percentage then get the weights' pick, not the
+    # rollout value, and units outside it get the fallthrough or the code
+    # default, which may be one of those values, so a served value doesn't
+    # say which side of the percentage a unit is on. The check passes and
+    # says so; the plan's other guards still run. The same when units
+    # outside the percentage are served the rollout value too: the rule's
+    # fallthrough value, else the code default (`default:`, or a
+    # `platform_default:` for some platform), in the current environment.
+    #
     # The counts come from the store's `first_seen_counts`, which needs the
     # first-seen migration; until it has run, the check passes and says so.
     #
@@ -73,8 +83,18 @@ module StandardFlags
         return verdict(:pass, nil, "nothing to compare at #{Plans.percent(bps)}") if bps >= Bucket::BUCKETS
 
         rule = stage.target.rule
+        if rule&.weights&.any?
+          return verdict(:pass, nil, "not applicable: the rule splits its percentage by variant weights, so a served value " \
+                                     "doesn't say whether a unit is in it")
+        end
+
         rollout = rule && (rule.rollout_value || (Runtime.wire(true) if stage.target.registry[stage.target.key]&.boolean?))
         return verdict(:pass, nil, "the rule has no rollout value to count") unless rollout
+
+        if (source = outside_rollout(rule, rollout, stage.target))
+          return verdict(:pass, nil, "not applicable: units outside the percentage are served #{rollout} too (#{source}), so a " \
+                                     "served value doesn't say whether a unit is in it")
+        end
 
         since = stage.started_at + self.class.settle
         counts = Runtime.store.first_seen_counts(rule_id: rule.id, epoch: rule.exposure_epoch, since: since)
@@ -103,6 +123,24 @@ module StandardFlags
         verdict(status, { hits: hits, misses: misses },
                 "#{hits} of #{total} units first seen in this stage were served #{rollout} (#{observed}, expected " \
                 "#{format('%.2f%%', share * 100)}): #{tested}", statistic)
+      end
+
+      # What serves units outside the percentage the rollout value, or nil:
+      # the fallthrough value, else the code default for a client on no
+      # platform or on one `platform_default:` names.
+      def outside_rollout(rule, rollout, target)
+        return (rule.fallthrough_value == rollout ? "its fallthrough value" : nil) if rule.fallthrough_value
+
+        definition = target.registry[target.key]
+        return nil unless definition
+
+        env = target.registry.current_env
+        [ nil, *Array(definition.platform_default&.keys) ].each do |platform|
+          next unless Runtime.wire(definition.default_for(env, platform)) == rollout
+
+          return platform ? "its code default for #{platform}" : "its code default"
+        end
+        nil
       end
 
       def hidden?(counts, rollout, target)
