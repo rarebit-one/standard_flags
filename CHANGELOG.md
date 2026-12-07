@@ -124,6 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A mismatch holds the plan.
   - A plan without one says why in its transitions' evidence
     (`split_check:`), as does one whose store keeps no first exposures.
+  - It decides on the exact counts, but shows them through
+    `config.count_filter`: when a cell is suppressed, its verdict keeps the
+    status, e-value and boundary and leaves the counts and percentages out
+    of the evidence, `halt_reason`, health warnings, `list_plans` and the
+    `Plans::Halted` report.
 - **The guard interface:** any object with `name` and `check(stage)`
   returning a `Plans::Verdict` (`:pass`, `:trip`, `:thin` or `:srm`, with
   its counts) can be a guard.

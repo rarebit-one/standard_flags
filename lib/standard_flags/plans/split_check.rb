@@ -27,6 +27,15 @@ module StandardFlags
     #
     # The counts come from the store's `first_seen_counts`, which needs the
     # first-seen migration; until it has run, the check passes and says so.
+    #
+    # The test runs on the raw counts. What the verdict shows goes through
+    # `config.count_filter`, as the readouts do (Exposures.filter): the
+    # table is every value the flag declares (so a zero is a cell too) and
+    # any other the ledger holds. When the filter suppresses or changes any
+    # cell, or raises, the verdict keeps its status, e-value and boundary
+    # but carries no counts, and its detail no counts or percentages; the
+    # verdict is what reaches the audit evidence, halt_reason (and from
+    # there health warnings, list_plans and the Plans::Halted report).
     class SplitCheck
       NAME = :split
       ALPHA = 0.001
@@ -71,23 +80,35 @@ module StandardFlags
         counts = Runtime.store.first_seen_counts(rule_id: rule.id, epoch: rule.exposure_epoch, since: since)
         return verdict(:pass, nil, "the exposure ledger doesn't record first exposures (run the migrations generator)") unless counts
 
-        test(counts, rollout, bps.fdiv(Bucket::BUCKETS))
+        test(counts, rollout, bps.fdiv(Bucket::BUCKETS), stage.target)
       end
 
       private
 
-      def test(counts, rollout, share)
+      def test(counts, rollout, share, target)
         hits = counts.fetch(rollout, 0)
         misses = counts.sum { |value, units| value == rollout ? 0 : units }
         log_lr = Sequential.split(hits: hits, misses: misses, q0: share, strength: STRENGTH)
         status = log_lr >= Sequential.boundary(ALPHA) ? :srm : :pass
+        e_value = Math.exp(log_lr.clamp(-700, 700))
+        statistic = { e_value: e_value.round(4), boundary: 1 / ALPHA }
+        tested = "e-value #{format('%.3g', e_value)} (halts at #{format('%g', 1 / ALPHA)})"
+        if hidden?(counts, rollout, target)
+          return verdict(status, nil, "units first seen in this stage, served #{rollout} or not (counts hidden by " \
+                                      "config.count_filter): #{tested}", statistic)
+        end
+
         total = hits + misses
         observed = total.zero? ? "none yet" : format("%.2f%%", 100.0 * hits / total)
-        e_value = Math.exp(log_lr.clamp(-700, 700))
         verdict(status, { hits: hits, misses: misses },
                 "#{hits} of #{total} units first seen in this stage were served #{rollout} (#{observed}, expected " \
-                "#{format('%.2f%%', share * 100)}): e-value #{format('%.3g', e_value)} (halts at #{format('%g', 1 / ALPHA)})",
-                { e_value: e_value.round(4), boundary: 1 / ALPHA })
+                "#{format('%.2f%%', share * 100)}): #{tested}", statistic)
+      end
+
+      def hidden?(counts, rollout, target)
+        declared = target.registry[target.key]&.allowed_values.to_a.map { |value| Runtime.wire(value) }
+        table = (declared | [ rollout ] | counts.keys).to_h { |value| [ value, counts.fetch(value, 0) ] }
+        Exposures.filter(target.key, table)[:suppressed]
       end
 
       def verdict(status, counts, detail, statistic = nil)

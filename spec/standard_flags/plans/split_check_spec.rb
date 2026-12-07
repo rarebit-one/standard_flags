@@ -132,6 +132,60 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
     expect(check(id).detail).to eq("nothing to compare at 100%")
   end
 
+  describe "config.count_filter (review P4)" do
+    let(:audit_rows) { [] }
+
+    before { install_audit_rows }
+
+    after do
+      StandardFlags.config.count_filter = nil
+      StandardFlags::Operations::Audit.reset!
+    end
+
+    # 60 units first seen at 10%, all in the rollout: 0 misses, a cell a
+    # small-cell filter suppresses.
+    def all_hits(id)
+      settle
+      visit(units("u", 3_000).select { |key| rollout?(key, 1_000) }.first(60))
+      id
+    end
+
+    it "decides on the raw counts but shows none, nor a percentage, when a cell is suppressed" do
+      StandardFlags.config.count_filter = ->(counts, key:) { counts.transform_values { |n| n < 3 ? nil : n } } # rubocop:disable Lint/UnusedBlockArgument
+      id = all_hits(start)
+      expect(check(id)).to have_attributes(status: :srm, counts: nil)
+      tick!
+      halted = run(id)
+      expect(halted).to have_attributes(status: "halted", halt_cause: "srm", halt_reason: match(/\Aguard :split found a sample ratio mismatch: units first seen in this stage, served on or not \(counts hidden by config.count_filter\): e-value \S+ \(halts at 1000\)\z/))
+      _, row = audit_rows.find { |event, _| event == "standard_flags.plan.halted" }
+      split = row[:evidence][:verdicts].find { |verdict| verdict[:guard] == :split }
+      expect(split).not_to have_key(:counts)
+      expect(split[:statistic]).to include(boundary: 1000.0)
+      expect([ split[:detail], halted.halt_reason, *StandardFlags::Plans.health_warnings ].join).not_to match(/\b60\b|%|of \d/)
+    end
+
+    it "shows the counts when the filter keeps every cell" do
+      StandardFlags.config.count_filter = ->(counts, key:) { counts } # rubocop:disable Lint/UnusedBlockArgument
+      id = all_hits(start)
+      expect(check(id)).to have_attributes(status: :srm, counts: { hits: 60, misses: 0 })
+      expect(check(id).detail).to start_with("60 of 60 units first seen in this stage were served on (100.00%, expected 10.00%)")
+    end
+
+    it "hides the counts when the filter raises" do
+      StandardFlags.config.count_filter = ->(_counts, key:) { raise "filter down" } # rubocop:disable Lint/UnusedBlockArgument
+      id = all_hits(start)
+      expect(check(id)).to have_attributes(status: :srm, counts: nil)
+    end
+
+    it "filters every declared value, so an empty side is a cell too" do
+      seen = []
+      StandardFlags.config.count_filter = ->(counts, key:) { seen << [ key, counts ] && counts }
+      id = all_hits(start)
+      check(id)
+      expect(seen).to eq([ [ :logged_checkout, { "on" => 60, "off" => 0 } ] ])
+    end
+  end
+
   describe "a plan without one" do
     let(:audit_rows) { [] }
 

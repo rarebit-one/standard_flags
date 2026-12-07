@@ -808,8 +808,8 @@ config.count_filter = ->(counts, key:) { counts.transform_values { |n| n < 3 ? n
 
 It gets `{ value => count }` and returns the same keys with a count to show
 or nil to suppress. The MCP experiment tools, the admin experiment page,
-`flags:exposures:reconcile` and `flags:import_exposures` print only what it
-returns. Every table one
+`flags:exposures:reconcile`, `flags:import_exposures` and a rollout plan's
+[split check](#the-split-check) show only what it returns. Every table one
 surface shows is filtered together: the epoch's counts, each period's, and
 the exposures outside every period (which a subtraction would show). A
 value suppressed or changed in any of them is suppressed in all, so no
@@ -1581,6 +1581,14 @@ continuous monitoring too. There is nothing to compare at 100%. Until the
 first-seen migration has run, the check passes and says why. A plan
 without a split check (an app record, a flag that doesn't log exposures,
 or `srm: false`) says why in each transition's evidence (`split_check:`).
+
+The test runs on the exact counts, but what it shows passes through
+`config.count_filter`: the table is every value the flag declares and any
+other the ledger holds, so an empty side is a cell too. When the filter
+suppresses or changes a cell (or raises), the verdict keeps its status,
+e-value and boundary and drops its counts, and its detail gives no counts
+or percentages. That verdict is what the audit evidence, `halt_reason`,
+the health warnings, `list_plans` and the `Plans::Halted` report carry.
 
 **References.**
 - J. Ville, *Étude critique de la notion de collectif* (1939): the maximal
