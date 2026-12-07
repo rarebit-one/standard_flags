@@ -4,6 +4,7 @@ require "standard_flags/operations/change"
 require "standard_flags/operations/audit"
 require "standard_flags/operations/base"
 require "standard_flags/operations/rules"
+require "standard_flags/operations/experiments"
 require "standard_flags/operations/members"
 require "standard_flags/operations/cohorts"
 require "standard_flags/operations/restore_target"
@@ -37,6 +38,6 @@ module StandardFlags
     end
 
     ALL = [ Start, Pause, Stop, Ramp, SetVariants, SetValue, SetConditions, AddMembers, RemoveMembers,
-            CreateCohort, ArchiveCohort, AttachCohort, DetachCohort ].freeze
+            CreateCohort, ArchiveCohort, AttachCohort, DetachCohort, SetWeights, Restart, SetDescription ].freeze
   end
 end

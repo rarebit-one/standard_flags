@@ -6,9 +6,10 @@ module StandardFlags
     # `rails g standard_flags:migrations` writes the migrations for runtime
     # rules: one creating the runtime-rule tables (rules, cohorts,
     # memberships and the single-row state), one creating the compat stats
-    # table (config.track_compat), and one creating the exposure ledger
-    # (experiments and `log_exposure:` flags). Keys are UUIDs when the app
-    # generates UUID primary keys.
+    # table (config.track_compat), one creating the exposure ledger
+    # (experiments and `log_exposure:` flags), and one adding experiment
+    # columns (a rule description and its weight history) to the rules
+    # table. Keys are UUIDs when the app generates UUID primary keys.
     #
     # Each is skipped when a migration with the same name already exists, or
     # when its table already exists in the app's database (an app that
@@ -21,14 +22,27 @@ module StandardFlags
       MIGRATION_NAME = "create_standard_flags_tables".freeze
       COMPAT_MIGRATION_NAME = "create_standard_flags_compat_stats".freeze
       EXPOSURES_MIGRATION_NAME = "create_standard_flags_exposures".freeze
-      MIGRATION_NAMES = [ MIGRATION_NAME, COMPAT_MIGRATION_NAME, EXPOSURES_MIGRATION_NAME ].freeze
+      EXPERIMENT_MIGRATION_NAME = "add_standard_flags_experiment_columns".freeze
+      MIGRATION_NAMES = [ MIGRATION_NAME, COMPAT_MIGRATION_NAME, EXPOSURES_MIGRATION_NAME, EXPERIMENT_MIGRATION_NAME ].freeze
       # The table each migration creates (the first of several, for the
       # runtime-rule tables).
       TABLES = { MIGRATION_NAME => "standard_flags_rules", COMPAT_MIGRATION_NAME => "standard_flags_compat_stats",
                  EXPOSURES_MIGRATION_NAME => "standard_flags_exposures" }.freeze
+      # A migration that adds a column, by the table and the column it adds.
+      COLUMNS = { EXPERIMENT_MIGRATION_NAME => %w[standard_flags_rules weight_history] }.freeze
 
       class_option :check_tables, type: :boolean, default: true,
                                   desc: "Skip a migration whose table already exists in the database"
+
+      # Whether `table` has `column` in the app's database; false when there
+      # is no connection to ask (or no such table).
+      def self.column_present?(table, column)
+        ActiveRecord::Base.with_connection do |connection|
+          connection.data_source_exists?(table) && connection.column_exists?(table, column)
+        end
+      rescue StandardError
+        false
+      end
 
       # Whether `table` exists in the app's database; false when there is no
       # connection to ask.
@@ -51,8 +65,8 @@ module StandardFlags
             say_status("skip", "#{name} already present, skipping", :yellow)
             next
           end
-          if options[:check_tables] && self.class.table_present?(TABLES.fetch(name))
-            say_status("skip", "#{TABLES.fetch(name)} already exists in the database, skipping #{name}", :yellow)
+          if options[:check_tables] && present?(name)
+            say_status("skip", "#{present_label(name)} already exists in the database, skipping #{name}", :yellow)
             next
           end
 
@@ -61,6 +75,16 @@ module StandardFlags
       end
 
       private
+
+      def present?(name)
+        table, column = COLUMNS[name]
+        column ? self.class.column_present?(table, column) : self.class.table_present?(TABLES.fetch(name))
+      end
+
+      def present_label(name)
+        table, column = COLUMNS[name]
+        column ? "#{table}.#{column}" : TABLES.fetch(name)
+      end
 
       def migration_version
         "[#{ActiveRecord::VERSION::MAJOR}.#{ActiveRecord::VERSION::MINOR}]"

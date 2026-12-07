@@ -10,7 +10,7 @@ RSpec.describe "conformance fixtures" do
     expect(fixtures).not_to be_empty
   end
 
-  fixtures.reject { |file| file.end_with?("bucket_vectors.json", "bucket_layouts.json") }.each do |file|
+  fixtures.reject { |file| file.end_with?("bucket_vectors.json", "bucket_layouts.json", "srm.json") }.each do |file|
     fixture = ConformanceRegistry.load(file)
 
     describe File.basename(file) do

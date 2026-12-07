@@ -24,6 +24,8 @@ module OperationHelpers
   end
   DRAFT = ->(store) { store.put_rule(:new_checkout, status: :draft, fallthrough_value: true) }
   RUNNING = ->(store) { store.put_rule(:new_checkout, status: :running) }
+  SPLIT = ->(store) { store.put_rule(:home_hero, status: :running, variant_weights: { "control" => 5_000, "savings" => 5_000 }) }
+  PAUSED_SPLIT = ->(store) { store.put_rule(:home_hero, status: :paused, variant_weights: { "control" => 5_000, "savings" => 5_000 }) }
 
   # One case per operation (two for the membership ones): [name,
   # operation, target, args, setup, expected event], for contract_spec.
@@ -42,7 +44,10 @@ module OperationHelpers
     [ "AddMembers on a cohort", Ops::AddMembers, "cohort:staff", { keys: [ "acct-7732" ] }, nil, "standard_flags.cohort.members_added" ],
     [ "RemoveMembers on a cohort", Ops::RemoveMembers, "cohort:staff", { keys: [ "acct-7731" ] }, nil, "standard_flags.cohort.members_removed" ],
     [ "CreateCohort", Ops::CreateCohort, "beta", { unit: :account, name: "Beta" }, nil, "standard_flags.cohort.created" ],
-    [ "ArchiveCohort", Ops::ArchiveCohort, "staff", {}, nil, "standard_flags.cohort.archived" ]
+    [ "ArchiveCohort", Ops::ArchiveCohort, "staff", {}, nil, "standard_flags.cohort.archived" ],
+    [ "SetWeights", Ops::SetWeights, :home_hero, { weights: { "control" => 2_000, "savings" => 8_000 } }, SPLIT, "standard_flags.flag.weights_set" ],
+    [ "Restart", Ops::Restart, :home_hero, { fresh: true }, PAUSED_SPLIT, "standard_flags.flag.restarted" ],
+    [ "SetDescription", Ops::SetDescription, :home_hero, { description: "Hero copy test" }, nil, "standard_flags.flag.described" ]
   ].freeze
 
   def system_actor

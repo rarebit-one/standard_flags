@@ -53,6 +53,8 @@ lib/standard_flags/
 ├── resolvers.rb                    # The evaluation chain (override, guard, pin, default)
 ├── evaluator.rb                    # Memo, per-flag error isolation, unknown keys; asking vs peeking
 ├── exposures.rb                    # The exposure ledger's read path: claims, batch variants
+├── exposures/readout.rb            # Readout hooks: Exposures.for/counts/exposed_values/srm/filter (count_filter)
+├── srm.rb                          # Sample ratio check: chi-squared against weights, p from the incomplete gamma
 ├── reader.rb / snapshot.rb         # Typed reads; frozen snapshot
 ├── evaluation.rb / reason.rb       # OpenFeature-shaped result, reasons, error codes
 ├── mode.rb / sensor.rb             # Mode value object; sensor helper
@@ -65,8 +67,9 @@ lib/standard_flags/
 ├── controller.rb / job.rb          # requires_flag and requires_client_version guards (autoloaded)
 ├── diagnostics.rb / health_check.rb# Diagnostics hash; opt-in standard_health check
 ├── runtime.rb + runtime/            # Runtime rules: stores, cache, resolver, evaluation and compat trackers
-├── operations.rb + operations/     # The write path: audited operations, validation, audit, restore
-├── mcp.rb + mcp/                   # Operator tools (list/get/write flags, members, cohorts); no MCP framework;
+├── operations.rb + operations/     # The write path: audited operations (experiments.rb: SetWeights, Restart,
+│                                   #   SetDescription), validation, audit, restore
+├── mcp.rb + mcp/                   # Operator tools (list/get/write flags, members, cohorts, experiments); no MCP framework;
 │                                   #   mcp/gating.rb gates an app's own tools on flags
 ├── audit_trail.rb                  # Reads write-path history back from standard_audit's audit_logs
 ├── result.rb / actor.rb / events.rb# Operation results, system actors, published event names

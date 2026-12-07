@@ -33,6 +33,18 @@ class <%= controller_class %> < <%= base_controller %>
     }
   end
 
+  # An experiment's weights, exposures and sample ratio check. Counts come
+  # through config.count_filter (suppressed cells are null).
+  def experiment
+    status = tool("experiment_status", "key" => params[:id])
+    return refuse(status) if status["error"]
+
+    srm = tool("experiment_srm", "key" => params[:id])
+    render inertia: "standard_flags/experiment", props: {
+      base_path: BASE_PATH, experiment: status, srm: (srm unless srm["error"]), flash: flash.to_hash
+    }
+  end
+
   def start = change(StandardFlags::Operations::Start)
   def pause = change(StandardFlags::Operations::Pause)
   def stop = change(StandardFlags::Operations::Stop, serve: params[:serve])
@@ -40,6 +52,8 @@ class <%= controller_class %> < <%= base_controller %>
   def set_value = change(StandardFlags::Operations::SetValue, value: params[:value].presence)
   def add_members = change(StandardFlags::Operations::AddMembers, keys: member_keys, **optional(:value))
   def remove_members = change(StandardFlags::Operations::RemoveMembers, keys: member_keys)
+  def set_weights = change(StandardFlags::Operations::SetWeights) { { weights: weight_params } }
+  def restart = change(StandardFlags::Operations::Restart, fresh: params[:fresh] == "true")
 
   private
 
@@ -83,10 +97,22 @@ class <%= controller_class %> < <%= base_controller %>
     else
       flash[:alert] = "#{operation.name.demodulize} refused (#{result.code}): #{result.errors.join('; ')}"
     end
-    redirect_to standard_flags_flag_path(params[:id])
+    redirect_to return_path
   rescue ArgumentError => e
     flash[:alert] = e.message
-    redirect_to standard_flags_flag_path(params[:id])
+    redirect_to return_path
+  end
+
+  # Experiment changes go back to the experiment page.
+  def return_path
+    %w[set_weights restart].include?(action_name) ? standard_flags_experiment_flag_path(params[:id]) : standard_flags_flag_path(params[:id])
+  end
+
+  # `weight_<variant>` fields as `{ variant => Integer }`.
+  def weight_params
+    params.to_unsafe_h.filter_map do |name, value|
+      [ name.delete_prefix("weight_"), Integer(value.to_s, 10) ] if name.start_with?("weight_") && value.present?
+    end.to_h
   end
 
   def optional(*names)

@@ -1,0 +1,10 @@
+# Experiment settings for StandardFlags runtime rules: an optional operator
+# description, and each exposure epoch's weight history (when each split
+# started serving), which sample ratio checks compare exposures against.
+# Additive: apps that already ran the earlier migrations get two columns.
+class AddStandardFlagsExperimentColumns < ActiveRecord::Migration<%= migration_version %>
+  def change
+    add_column :standard_flags_rules, :description, :text
+    add_column :standard_flags_rules, :weight_history, :jsonb, null: false, default: []
+  end
+end

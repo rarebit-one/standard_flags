@@ -19,6 +19,9 @@ module StandardFlags
       ].freeze
       # Read only once the exposures migration has added it.
       EPOCH_COLUMN = :exposure_epoch
+      # Read (and written) only once the experiment columns migration has
+      # added them.
+      EXPERIMENT_COLUMNS = %i[description weight_history].freeze
       EXPOSURE_COLUMNS = %i[rule_id epoch unit unit_key value exposed_at].freeze
       EXPOSURES_TABLE = "standard_flags_exposures".freeze
       # Seconds before a store that found no ledger looks again.
@@ -142,6 +145,15 @@ module StandardFlags
         false
       end
 
+      # Whether the experiment columns migration has run (the rule's
+      # description and weight history). Asked again each time: it is one
+      # schema-cache lookup.
+      def experiment_columns?
+        Models::Rule.column_names.include?("weight_history")
+      rescue StandardError
+        false
+      end
+
       def exposures(unit, unit_keys, rule_ids)
         read("exposure lookup", quote: false) do
           Models::Exposure.where(unit: unit.to_s, unit_key: unit_keys, rule_id: rule_ids)
@@ -191,6 +203,20 @@ module StandardFlags
           block.call
         rescue StandardError => e
           warn "[standard_flags] exposure rollback cleanup failed: #{e.class}"
+        end
+      end
+
+      def exposure_scope(rule_id, epoch)
+        scope = Models::Exposure.where(rule_id: rule_id)
+        epoch.nil? ? scope : scope.where(epoch: epoch)
+      end
+
+      def count_exposures(rule_id, epoch:, since: nil, before: nil)
+        read("exposure count") do
+          scope = Models::Exposure.where(rule_id: rule_id, epoch: epoch)
+          scope = scope.where(exposed_at: since..) if since
+          scope = scope.where(exposed_at: ...before) if before
+          scope.group(:value).count
         end
       end
 
@@ -402,9 +428,12 @@ module StandardFlags
 
         # lock_version is ActiveRecord's optimistic-locking column, so
         # update! moves it on by one.
+        # Attributes for columns a migration hasn't added yet (the weight
+        # history, before the experiment columns migration) are left out;
+        # operations that need one check `experiment_columns?` first.
         def save_rule(rule, attributes)
           record = @rules.fetch(rule.key.to_s)
-          record.update!(attributes.merge(updated_at: Time.now.utc))
+          record.update!(attributes.select { |name, _| record.has_attribute?(name) }.merge(updated_at: Time.now.utc))
           rule(record)
         end
 
@@ -541,7 +570,7 @@ module StandardFlags
         end
 
         def rule(record)
-          columns = RULE_COLUMNS + (record.has_attribute?(EPOCH_COLUMN) ? [ EPOCH_COLUMN ] : [])
+          columns = (RULE_COLUMNS + [ EPOCH_COLUMN ] + EXPERIMENT_COLUMNS).select { |column| record.has_attribute?(column) }
           Runtime::Rule.build(**columns.to_h { |column| [ column, record.public_send(column) ] })
         end
 
@@ -597,7 +626,8 @@ module StandardFlags
       end
 
       def rule_columns
-        Models::Rule.column_names.include?(EPOCH_COLUMN.to_s) ? RULE_COLUMNS + [ EPOCH_COLUMN ] : RULE_COLUMNS
+        present = Models::Rule.column_names
+        RULE_COLUMNS + ([ EPOCH_COLUMN ] + EXPERIMENT_COLUMNS).select { |column| present.include?(column.to_s) }
       end
 
       def lock_rule_for_claim(connection, rule_id)

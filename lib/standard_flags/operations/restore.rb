@@ -178,6 +178,9 @@ module StandardFlags
       def rule_plan(key, past, rule, notes)
         current = plain((rule || Runtime::Rule.build(key: key, salt: past["salt"], hash_version: past["hash_version"])).audit_state)
         notes << "bucketing (salt, hash version) differs and can't change; kept" if bucketing(past) != bucketing(current)
+        if past.key?("exposure_epoch") && past["exposure_epoch"] != current["exposure_epoch"]
+          notes << "exposure epoch differs (a fresh restart) and can't change; kept"
+        end
         status_plan(past, current, notes) + conditions_plan(past, current) + ramp_plan(past, current, notes) +
           variants_plan(past, current) + value_plan(past, current) + cohorts_plan(past, current)
       end

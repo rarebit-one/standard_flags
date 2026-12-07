@@ -56,6 +56,14 @@ module StandardFlags
     #                                 row takes the new value. Returns `{
     #                                 unit_key => value }` for the rows it
     #                                 wrote.
+    # * exposure_scope(rule_id, epoch) — the rule's exposures in `epoch`
+    #                                 (every epoch when nil), for readouts:
+    #                                 an ActiveRecord relation, or an Array.
+    # * count_exposures(rule_id, epoch:, since: nil, before: nil)
+    #                               — `{ value => count }` of the rule's rows
+    #                                 in `epoch`, exposed at or after `since`
+    #                                 and before `before` when given: exact,
+    #                                 from the ledger, not exposure_counts.
     # * exposure_counts(keys)       — `{ key => { "epoch" => { value =>
     #                                 count } } }` for those rules.
     # * reconcile_exposures(keys)   — rebuilds those rules' counts (every
@@ -220,6 +228,13 @@ module StandardFlags
         false
       end
 
+      # Whether rules keep a description and a weight history (the
+      # experiment columns). A store that answers false can't take
+      # SetDescription, and keeps no weight history.
+      def experiment_columns?
+        false
+      end
+
       def after_rollback
         nil
       end
@@ -233,6 +248,14 @@ module StandardFlags
       end
 
       def exposure_counts(_keys)
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def exposure_scope(_rule_id, _epoch)
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def count_exposures(_rule_id, epoch:, since: nil, before: nil) # rubocop:disable Lint/UnusedMethodArgument
         raise StoreError, "#{self.class} does not keep exposures"
       end
 

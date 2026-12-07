@@ -9,7 +9,8 @@ module StandardFlags
   module Events
     NAMESPACE = "standard_flags".freeze
 
-    FLAG = %w[started paused stopped ramped variants_set value_set conditions_set members_added members_removed restored].freeze
+    FLAG = %w[started paused stopped ramped variants_set value_set conditions_set members_added members_removed restored
+              weights_set restarted described].freeze
     COHORT = %w[created archived attached detached members_added members_removed restored].freeze
 
     FLAG_EVENTS = FLAG.to_h { |verb| [ verb.to_sym, "#{NAMESPACE}.flag.#{verb}".freeze ] }.freeze

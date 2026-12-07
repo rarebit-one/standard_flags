@@ -26,7 +26,7 @@ module StandardFlags
     Rule = Data.define(
       :id, :key, :status, :hash_version, :salt, :percentage_bps, :rollout_value, :variant_weights,
       :fallthrough_value, :stop_value, :conditions, :cohorts, :member_count, :lock_version, :full_since,
-      :last_evaluated_at, :updated_at, :exposure_epoch
+      :last_evaluated_at, :updated_at, :exposure_epoch, :description, :weight_history
     ) do
       def self.build(**attributes)
         new(
@@ -47,7 +47,9 @@ module StandardFlags
           full_since: attributes[:full_since],
           last_evaluated_at: attributes[:last_evaluated_at],
           updated_at: attributes[:updated_at],
-          exposure_epoch: (attributes[:exposure_epoch] || 1).to_i
+          exposure_epoch: (attributes[:exposure_epoch] || 1).to_i,
+          description: attributes[:description]&.to_s&.freeze,
+          weight_history: Values.deep_freeze(attributes[:weight_history] || [])
         )
       end
 
@@ -111,8 +113,18 @@ module StandardFlags
           status: status, hash_version: hash_version, salt: salt, percentage_bps: percentage_bps,
           rollout_value: rollout_value, variant_weights: variant_weights, fallthrough_value: fallthrough_value,
           stop_value: stop_value, conditions: conditions, cohorts: cohorts, member_count: member_count,
-          lock_version: lock_version, full_since: full_since&.utc&.iso8601
+          lock_version: lock_version, full_since: full_since&.utc&.iso8601, exposure_epoch: exposure_epoch,
+          description: description
         }
+      end
+
+      # The epoch's weight history: `[{ "since" => ISO 8601, "weights" =>
+      # { variant => bps } }, ...]`, oldest first. Each entry is when that
+      # split started serving (SetVariants, SetWeights, Restart and Restore
+      # append one when the weights or the epoch change). Empty for a rule
+      # whose weights predate the history.
+      def weight_periods(epoch = exposure_epoch)
+        shaped(weight_history, Array, "weight_history").select { |entry| entry.is_a?(Hash) && entry["epoch"] == epoch }
       end
 
       private

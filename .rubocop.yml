@@ -26,6 +26,8 @@ RSpec/VerifiedDoubles:
 
 RSpec/DescribeClass:
   Exclude:
+    - spec/standard_flags/experiment_surfaces_spec.rb
+    - spec/srm_conformance_spec.rb
     - spec/conformance_spec.rb
     - spec/runtime_conformance_spec.rb
     - spec/operations_conformance_spec.rb
@@ -54,6 +56,7 @@ RSpec/DescribeClass:
 # The conformance specs generate one example per fixture case at load time.
 RSpec/LeakyLocalVariable:
   Exclude:
+    - spec/srm_conformance_spec.rb
     - spec/conformance_spec.rb
     - spec/runtime_conformance_spec.rb
     - spec/operations_conformance_spec.rb

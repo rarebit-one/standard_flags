@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Evaluation#to_h` and the sampled `evaluate.standard_flags` payload carry
   `exposure:` (nil unless asking recorded one). Code that builds an
   Evaluation with `new` needs no change: `exposure` defaults to nil.
+- **A fourth, additive migration** adds `description` and
+  `weight_history` to `standard_flags_rules` (the generator skips it when
+  the column exists). Without it, rules load and experiments run, but
+  SetDescription is refused and no weight history is kept.
+- **Rule audit states** (`audit_state`, so audit rows, events and the MCP
+  `rule` object) gain `exposure_epoch` and `description`.
 
 ### Added
 
@@ -86,8 +92,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `expected_exposures`, a rule's `exposure_epoch`, and the `sticky` and
   `log_exposure` flag attributes.
 
+- **Experiment operations:** `SetWeights` (`flags:ramp`) changes an
+  experiment's split keeping its variant set, never moving an exposed
+  unit; `Restart(fresh:)` restarts a paused or stopped rule, keeping the
+  exposure epoch, or with `fresh: true` starting a new epoch and salt;
+  `SetDescription`. Events `standard_flags.flag.weights_set`, `.restarted`
+  (with `fresh` and `epoch`) and `.described`. `Stop`/`Start` keep the
+  epoch.
+- **Weight history:** every change of weights or epoch records a period
+  (epoch, since, weights) on the rule.
+- **Readout hooks:** `StandardFlags::Exposures.for(key, epoch:)` (an
+  ActiveRecord relation to join to a funnel), `counts(key, epoch:, since:,
+  before:)` (exact per-window counts from the ledger, the seam for
+  per-stage checks), `exposed_values(unit:, unit_key:)` (for funnel
+  stamping) and `srm(key, epoch:)`.
+- **Sample ratio checks:** `StandardFlags::SRM.test`, a χ² goodness-of-fit
+  test per weight period, mismatch at p < 0.001, thin below
+  `config.srm_minimum` (100) or 5 expected per variant;
+  `conformance/srm.json` (13 cases, suite `srm`).
+- **`config.count_filter`** (`call(counts, key:)`): small-cell suppression
+  applied wherever the gem shows exposure counts (MCP experiment tools, the
+  admin experiment page, `flags:exposures:reconcile`); a suppressed or
+  changed cell also hides totals and test statistics.
+- **MCP tools** `experiment_status`, `experiment_srm`, `set_weights` and
+  `restart`, with TypeScript types (`ExperimentStatus`, `ExperimentSrm`,
+  `ExposureCounts`); `FlagRule` gains `exposure_epoch` and `description`.
+- **Admin generator:** an experiment page (`experiment.tsx`, `GET
+  /:id/experiment`) with weights, weight history, filtered counts, the
+  sample ratio check and forms for SetWeights and Restart.
+- Store interface: `exposure_scope`, `count_exposures` and
+  `experiment_columns?` (optional; false keeps no history).
+
 ### Changed
 
+- Restore notes, and keeps, an exposure epoch moved by a fresh restart.
 - The prepared-statements-off health warning names exposure lookups too.
 - Payload and OFREP builds (`StandardFlags.payload`, `Delivery`) read
   through `Reader.new(..., expose: false)`, so building a client's flags

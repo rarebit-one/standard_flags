@@ -99,6 +99,7 @@ RSpec.describe StandardFlags::Generators::AdminGenerator, type: :generator do
       expect(read("config/routes.rb")).to include(
         'scope path: "/admin/flags", controller: "admin/flags", as: :standard_flags do',
         'get "/", action: :index, as: :flags', 'get "/:id", action: :show, as: :flag',
+        'get "/:id/experiment", action: :experiment, as: :experiment_flag',
         *described_class::OPERATIONS.map { |operation| %(post "/:id/#{operation}", action: :#{operation}, as: :#{operation}_flag) }
       )
     end
@@ -109,16 +110,26 @@ RSpec.describe StandardFlags::Generators::AdminGenerator, type: :generator do
       generate
       index = read("app/javascript/pages/standard_flags/index.tsx")
       show = read("app/javascript/pages/standard_flags/show.tsx")
-      [ index, show ].each do |page|
+      experiment = read("app/javascript/pages/standard_flags/experiment.tsx")
+      [ index, show, experiment ].each do |page|
         expect(page).to include('from "../../types/standard_flags";', 'from "@inertiajs/react";', "export default function")
         expect(page).not_to match(/className=|tailwind|styled|\.css/)
       end
       expect(index).to include("import type { FlagList, FlagSummary }", "<table>", "<th scope=\"col\">Flag</th>", "flag.pinned.label")
       expect(show).to include('{ name: "unit_keys", label: "Unit keys', "import type { FlagAuditEntry, FlagDetail, FlagMemberPage }", "useForm", "expected_revision",
                               "flag.pinned === null", "{flag.pinned.label}", "Recent changes", "members_offset",
-                              *described_class::OPERATIONS.map { |operation| %(action("#{operation}")) })
+                              "/experiment`}",
+                              *(described_class::OPERATIONS - %w[set_weights restart]).map { |operation| %(action("#{operation}")) })
       expect(StandardFlags::Tooling::TypeScript::MCP_TYPES)
-        .to include(*%w[FlagList FlagSummary FlagAuditEntry FlagDetail FlagMemberPage].map { |type| "export interface #{type} " })
+        .to include(*%w[FlagList FlagSummary FlagAuditEntry FlagDetail FlagMemberPage ExperimentStatus ExperimentSrm ExperimentSrmPeriod]
+                      .map { |type| "export interface #{type} " })
+    end
+
+    it "writes an experiment page: weights, exposures through the count filter, and its sample ratio check" do
+      generate
+      expect(read("app/javascript/pages/standard_flags/experiment.tsx"))
+        .to include("import type { ExperimentSrm, ExperimentStatus, ExposureCounts }", 'action("set_weights")', 'action("restart")',
+                    "suppressed", "expected_revision", "Sample ratio check")
     end
 
     it "takes a path, a base controller, a controller name and a pages path" do

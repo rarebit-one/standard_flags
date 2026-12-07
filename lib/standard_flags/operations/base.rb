@@ -288,7 +288,22 @@ module StandardFlags
       end
 
       def save!(attributes)
-        @rule = tx.save_rule(@rule, attributes)
+        @rule = tx.save_rule(@rule, with_weight_history(attributes))
+      end
+
+      # A change of weights, or of the exposure epoch, starts a period in
+      # the rule's weight history: the epoch, when, and the weights that
+      # serve from then. Kept only where the store keeps the history.
+      def with_weight_history(attributes)
+        return attributes unless attributes.key?(:variant_weights) || attributes.key?(:exposure_epoch)
+
+        epoch = attributes.fetch(:exposure_epoch, @rule.exposure_epoch)
+        weights = (attributes[:variant_weights] || @rule.variant_weights).to_h { |value, weight| [ value.to_s, weight ] }
+        unchanged = epoch == @rule.exposure_epoch && weights == @rule.variant_weights.to_h
+        return attributes if unchanged || weights.empty? || !Runtime.store.experiment_columns?
+
+        entry = { "epoch" => epoch, "since" => Time.now.utc.iso8601(6), "weights" => weights }
+        attributes.merge(weight_history: [ *@rule.weight_history, entry ])
       end
 
       # Adds a warning to the Result; the change still commits.

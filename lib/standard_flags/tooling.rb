@@ -489,6 +489,9 @@ module StandardFlags
           readonly member_count: number;
           readonly full_since: string | null;
           readonly last_evaluated_at: string | null;
+          /** The exposure epoch (a fresh restart moves it on). */
+          readonly exposure_epoch: number;
+          readonly description: string | null;
           /** Why config.rule_filter dropped the stored rule at load, or null. */
           readonly dropped: string | null;
         }
@@ -564,6 +567,58 @@ module StandardFlags
           readonly next_offset: number | null;
           readonly revealed: boolean;
           readonly members: ReadonlyArray<FlagMember>;
+        }
+
+        export type SrmStatus = "ok" | "mismatch" | "thin";
+
+        /** Counts as config.count_filter shows them: null is a suppressed cell. */
+        export type ExposureCounts = Readonly<Record<string, number | null>>;
+
+        export interface ExperimentWeightPeriod {
+          readonly since: string | null;
+          readonly weights: Readonly<Record<string, number>>;
+        }
+
+        export interface ExperimentStatus {
+          readonly key: FlagKey;
+          readonly kind: FlagKind;
+          readonly sticky: boolean;
+          readonly unit: string | null;
+          readonly values: ReadonlyArray<string>;
+          readonly rule: FlagRule | null;
+          readonly epoch: number | null;
+          readonly description?: string | null;
+          readonly weights?: Readonly<Record<string, number>>;
+          readonly weight_history?: ReadonlyArray<ExperimentWeightPeriod>;
+          readonly counts: ExposureCounts;
+          /** True when any cell was suppressed or changed; totals are then left out. */
+          readonly suppressed: boolean;
+          readonly total?: number;
+          readonly srm: { readonly status: SrmStatus | null; readonly periods: number; readonly minimum: number; readonly p: number | null } | null;
+        }
+
+        export interface ExperimentSrmPeriod {
+          readonly since: string | null;
+          readonly until: string | null;
+          readonly weights: Readonly<Record<string, number>>;
+          readonly counts: ExposureCounts;
+          readonly suppressed: boolean;
+          readonly status: SrmStatus;
+          readonly df: number;
+          /** Left out when suppressed. */
+          readonly total?: number;
+          readonly chi2?: number | null;
+          readonly p?: number | null;
+          readonly expected?: Readonly<Record<string, number>>;
+        }
+
+        export interface ExperimentSrm {
+          readonly key: FlagKey;
+          readonly epoch: number;
+          readonly status: SrmStatus | null;
+          readonly alarm_p: number;
+          readonly minimum: number;
+          readonly periods: ReadonlyArray<ExperimentSrmPeriod>;
         }
 
         export interface FlagAuditEntry {

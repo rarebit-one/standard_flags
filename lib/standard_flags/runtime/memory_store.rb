@@ -28,6 +28,7 @@ module StandardFlags
       RULE_ATTRIBUTES = %i[
         status hash_version salt percentage_bps rollout_value variant_weights
         fallthrough_value stop_value conditions cohorts full_since last_evaluated_at updated_at exposure_epoch
+        description weight_history
       ].freeze
       # A removed membership and when it was removed.
       Removed = Data.define(:membership, :removed_at)
@@ -224,6 +225,10 @@ module StandardFlags
         true
       end
 
+      def experiment_columns?
+        true
+      end
+
       def exposures(unit, unit_keys, rule_ids)
         unit = unit.to_s
         keys = unit_keys.map(&:to_s)
@@ -247,6 +252,21 @@ module StandardFlags
                                         value: value.to_s, exposed_at: now))
             written[unit_key.to_s] = value.to_s
           end
+        end
+      end
+
+      def exposure_scope(rule_id, epoch)
+        @mutex.synchronize do
+          @exposures.values.select { |e| e.rule_id == rule_id && (epoch.nil? || e.epoch == epoch) }.sort_by(&:exposed_at)
+        end
+      end
+
+      def count_exposures(rule_id, epoch:, since: nil, before: nil)
+        @mutex.synchronize do
+          @reads[:count_exposures] += 1
+          @exposures.values.select do |e|
+            e.rule_id == rule_id && e.epoch == epoch && (since.nil? || e.exposed_at >= since) && (before.nil? || e.exposed_at < before)
+          end.map(&:value).tally
         end
       end
 

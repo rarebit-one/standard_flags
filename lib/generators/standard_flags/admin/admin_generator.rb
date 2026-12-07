@@ -13,12 +13,14 @@ module StandardFlags
     #   current_user) and answers 401 when there is none, never falling back
     #   to config.actor_resolver.
     # * routes under a path (default /admin/flags).
-    # * two Inertia pages, standard_flags/index.tsx and show.tsx, in plain
-    #   semantic markup, typed from the `standard_flags:typescript` output.
+    # * three Inertia pages, standard_flags/index.tsx, show.tsx and
+    #   experiment.tsx (an experiment's weights, exposures and sample ratio
+    #   check, counts through config.count_filter), in plain semantic
+    #   markup, typed from the `standard_flags:typescript` output.
     #
     # Restyle, move or cut down what it writes; the gem never reads it back.
     class AdminGenerator < Rails::Generators::Base
-      OPERATIONS = %w[start pause stop ramp set_value add_members remove_members].freeze
+      OPERATIONS = %w[start pause stop ramp set_value add_members remove_members set_weights restart].freeze
 
       source_root File.expand_path("templates", __dir__)
 
@@ -32,7 +34,7 @@ module StandardFlags
         desc: "The controller method returning the signed-in user (nil when signed out: the page answers 401)"
 
       desc <<~DESC
-        Writes an admin page for flags: a controller, routes and two Inertia
+        Writes an admin page for flags: a controller, routes and three Inertia
         pages (TSX). Run bin/rails standard_flags:typescript for the types
         they import, then restyle the pages to fit your app.
       DESC
@@ -52,6 +54,7 @@ module StandardFlags
       def create_pages
         template "index.tsx.tt", File.join(options[:pages_path], "standard_flags/index.tsx")
         template "show.tsx.tt", File.join(options[:pages_path], "standard_flags/show.tsx")
+        template "experiment.tsx.tt", File.join(options[:pages_path], "standard_flags/experiment.tsx")
       end
 
       def explain
@@ -96,7 +99,8 @@ module StandardFlags
         lines = [ "# StandardFlags admin (bin/rails g standard_flags:admin)",
                   "scope path: #{mount_path.inspect}, controller: #{controller_path.inspect}, as: :standard_flags do",
                   "  get \"/\", action: :index, as: :flags",
-                  "  get \"/:id\", action: :show, as: :flag" ]
+                  "  get \"/:id\", action: :show, as: :flag",
+                  "  get \"/:id/experiment\", action: :experiment, as: :experiment_flag" ]
         OPERATIONS.each { |operation| lines << "  post \"/:id/#{operation}\", action: :#{operation}, as: :#{operation}_flag" }
         lines << "end"
         lines.join("\n")

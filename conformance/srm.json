@@ -1,0 +1,258 @@
+{
+  "description": "Sample ratio mismatch: exposure counts per variant against the weights that served them (basis points). A chi-squared goodness-of-fit test, df = weighted variants - 1; mismatch when p < 0.001; thin when the total is below minimum or any weighted variant expects fewer than 5; a variant weighted 0 with exposures is a mismatch outright (chi2 and p null); a single weighted variant is ok with nothing tested. chi2 is rounded to 6 places and p to 10 significant digits: compare p with a relative tolerance of 1e-6.",
+  "suite": "srm",
+  "scope": "server",
+  "cases": [
+    {
+      "name": "a clean 50/50 split",
+      "weights": {
+        "control": 5000,
+        "savings": 5000
+      },
+      "counts": {
+        "control": 5050,
+        "savings": 4950
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "ok",
+        "total": 10000,
+        "df": 1,
+        "chi2": 1.0,
+        "p": 0.3173105079
+      }
+    },
+    {
+      "name": "a skewed 50/50 split (p ~ 6e-5)",
+      "weights": {
+        "control": 5000,
+        "savings": 5000
+      },
+      "counts": {
+        "control": 5200,
+        "savings": 4800
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "mismatch",
+        "total": 10000,
+        "df": 1,
+        "chi2": 16.0,
+        "p": 6.334248367e-05
+      }
+    },
+    {
+      "name": "just above the alarm (p ~ 0.00104)",
+      "weights": {
+        "control": 5000,
+        "savings": 5000
+      },
+      "counts": {
+        "control": 5164,
+        "savings": 4836
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "ok",
+        "total": 10000,
+        "df": 1,
+        "chi2": 10.7584,
+        "p": 0.001038070866
+      }
+    },
+    {
+      "name": "just below the alarm (p ~ 0.00097)",
+      "weights": {
+        "control": 5000,
+        "savings": 5000
+      },
+      "counts": {
+        "control": 5165,
+        "savings": 4835
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "mismatch",
+        "total": 10000,
+        "df": 1,
+        "chi2": 10.89,
+        "p": 0.0009668482848
+      }
+    },
+    {
+      "name": "a thin sample below the minimum",
+      "weights": {
+        "control": 5000,
+        "savings": 5000
+      },
+      "counts": {
+        "control": 40,
+        "savings": 30
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "thin",
+        "total": 70,
+        "df": 1,
+        "chi2": null,
+        "p": null
+      }
+    },
+    {
+      "name": "a thin sample: fewer than 5 expected in a variant",
+      "weights": {
+        "control": 9990,
+        "savings": 10
+      },
+      "counts": {
+        "control": 999,
+        "savings": 1
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "thin",
+        "total": 1000,
+        "df": 1,
+        "chi2": null,
+        "p": null
+      }
+    },
+    {
+      "name": "a clean 3-arm split",
+      "weights": {
+        "control": 3400,
+        "savings": 3300,
+        "privacy": 3300
+      },
+      "counts": {
+        "control": 3420,
+        "savings": 3290,
+        "privacy": 3290
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "ok",
+        "total": 10000,
+        "df": 2,
+        "chi2": 0.178253,
+        "p": 0.9147297983
+      }
+    },
+    {
+      "name": "a skewed 3-arm split",
+      "weights": {
+        "control": 3400,
+        "savings": 3300,
+        "privacy": 3300
+      },
+      "counts": {
+        "control": 3600,
+        "savings": 3200,
+        "privacy": 3200
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "mismatch",
+        "total": 10000,
+        "df": 2,
+        "chi2": 17.825312,
+        "p": 0.0001346736691
+      }
+    },
+    {
+      "name": "an unexposed variant counts as 0",
+      "weights": {
+        "control": 3400,
+        "savings": 3300,
+        "privacy": 3300
+      },
+      "counts": {
+        "control": 3400,
+        "savings": 3300
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "mismatch",
+        "total": 6700,
+        "df": 2,
+        "chi2": 3300.0,
+        "p": 0.0
+      }
+    },
+    {
+      "name": "a variant weighted 0 was exposed: a mismatch at any size",
+      "weights": {
+        "control": 10000,
+        "savings": 0
+      },
+      "counts": {
+        "control": 20,
+        "savings": 3
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "mismatch",
+        "total": 23,
+        "df": 0,
+        "chi2": null,
+        "p": null
+      }
+    },
+    {
+      "name": "a single weighted variant has nothing to test",
+      "weights": {
+        "control": 10000,
+        "savings": 0
+      },
+      "counts": {
+        "control": 500
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "ok",
+        "total": 500,
+        "df": 0,
+        "chi2": null,
+        "p": null
+      }
+    },
+    {
+      "name": "a 90/10 split, clean",
+      "weights": {
+        "control": 9000,
+        "savings": 1000
+      },
+      "counts": {
+        "control": 9030,
+        "savings": 970
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "ok",
+        "total": 10000,
+        "df": 1,
+        "chi2": 1.0,
+        "p": 0.3173105079
+      }
+    },
+    {
+      "name": "a 90/10 split, skewed",
+      "weights": {
+        "control": 9000,
+        "savings": 1000
+      },
+      "counts": {
+        "control": 9200,
+        "savings": 800
+      },
+      "minimum": 100,
+      "expected": {
+        "status": "mismatch",
+        "total": 10000,
+        "df": 1,
+        "chi2": 44.444444,
+        "p": 2.616784937e-11
+      }
+    }
+  ]
+}
