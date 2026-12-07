@@ -125,7 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed (refresh interval plus a minute), so old rules still serving
   after a change don't raise a false alarm. Periods whose weights aren't
   known report `unknown_weights`; a `sticky: false` flag's periods report
-  `untestable` once its weights change.
+  `untestable` once its weights change, and a `log_exposure:` flag's always
+  do (its ledger also holds the units outside its split).
 - **`config.count_filter`** (`call(counts, key:)`): small-cell suppression
   applied wherever the gem shows exposure counts (MCP experiment tools, the
   admin experiment page, `flags:exposures:reconcile`). Every table on one
@@ -146,7 +147,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Restore notes, and keeps, an exposure epoch moved by a fresh restart, and
-  an exposed experiment's variant set.
+  an exposed experiment's variant set. Its write checks the variant set
+  again under the rule's lock, so a unit first exposed after the plan (a
+  claim never moves `lock_version`) fails that target rather than losing
+  its variant.
 - `SetVariants` is refused for an experiment whose current epoch has
   exposures: change its weights with `SetWeights`, or start a new epoch
   with `Restart(fresh: true, weights:)`.

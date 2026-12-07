@@ -76,8 +76,10 @@ module StandardFlags
       # save. Base re-checks a running rule; any other is checked here, as
       # the operations that set each column would have.
       def perform
+        attributes = rule_attributes
+        fixed_variant_set!(attributes)
         members = restore_members(@rule) { validate.unit!(definition, registry, "members") }
-        save!(rule_attributes)
+        save!(attributes)
         validate.conditions_size!(@rule.conditions, config)
         validate.rule!(definition, @rule, registry, @cohorts) unless @rule.running?
         { restored_to: arg(:restored_to), members: members }
@@ -88,6 +90,20 @@ module StandardFlags
         raise Failure.new(:invalid, "unknown rule attribute(s): #{unknown.join(', ')}") unless unknown.empty?
 
         attributes.to_h { |name, value| [ name, column(name, value) ] }.merge(full_since_for(attributes))
+      end
+
+      # Restore planned outside this write, and a claim never moves the
+      # rule's lock_version, so a unit first exposed since then passes the
+      # revision check. Checked again here, with the rule locked (claims
+      # lock it too), so a restore never drops a variant an exposed unit
+      # holds.
+      def fixed_variant_set!(attributes)
+        return unless attributes.key?(:variant_weights)
+        return if attributes[:variant_weights].keys.sort == @rule.variant_weights.to_h.keys.sort
+        return unless Experiments.variant_set_fixed?(definition, @rule)
+
+        raise Failure.new(:invalid, ":#{@key} has exposures in epoch #{@rule.exposure_epoch} since the restore was planned, so its " \
+                                    "variant set is fixed; plan the restore again")
       end
 
       def column(name, value)

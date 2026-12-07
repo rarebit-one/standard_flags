@@ -82,7 +82,10 @@ module StandardFlags
     # :untestable once its weights change in the epoch: its returning units
     # are hashed again, and their rows move to the period that last changed
     # their value (see `counts`), so no period's counts follow its weights.
-    # Unfiltered.
+    # A `log_exposure:` flag's periods are all :untestable too: its ledger
+    # also holds the units outside its split (outside the percentage, or
+    # failing its conditions), with whatever fallthrough or default each was
+    # served, and no weights describe their share. Unfiltered.
     def srm(key, epoch: :current, minimum: StandardFlags.config.srm_minimum, registry: StandardFlags.registry)
       rule = stored_rule!(key)
       srm_for(rule, registry[rule.key], epoch: epoch, minimum: minimum)
@@ -93,7 +96,7 @@ module StandardFlags
       epoch = rule.exposure_epoch if epoch == :current
       history = Runtime.store.experiment_columns?
       periods = weight_periods(with_history(rule), epoch, history: history)
-      untestable = periods.size > 1 && definition && !definition.sticky?
+      untestable = definition && (!definition.experiment? || (periods.size > 1 && !definition.sticky?))
       periods = periods.map do |period|
         counts = period_counts(rule, epoch, period[:counted_since], period[:until])
         result = if !period[:known] then SRM.untested(counts, :unknown_weights)

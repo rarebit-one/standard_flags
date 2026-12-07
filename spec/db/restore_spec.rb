@@ -117,6 +117,32 @@ RSpec.describe "restore and operator reads on Postgres", :db, registry: Operatio
     end
   end
 
+  # Restore plans outside the write, and a claim never moves the rule's
+  # lock_version, so a unit exposed between the plan and the write passes
+  # the revision check: the write itself must see the exposure.
+  describe "an experiment first exposed after Restore planned" do
+    it "keeps the variant set a unit was just served, checked again under the write's lock" do
+      op!(ops::SetVariants, :home_hero, weights: { control: 5_000, savings: 5_000 })
+      op!(ops::Start, :home_hero)
+      at = checkpoint
+      op!(ops::SetVariants, :home_hero, weights: { control: 3_400, savings: 3_300, privacy: 3_300 }) # nothing exposed yet
+      served = nil
+      allow(StandardFlags::Operations::RestoreTarget).to receive(:call).and_wrap_original do |original, *args, **kwargs|
+        served ||= Thread.new do
+          models::Record.connection_pool.with_connection { (1..40).map { |id| StandardFlags.variant(:home_hero, for: for_account(id)) } }
+        end.value
+        original.call(*args, **kwargs)
+      end
+
+      result = StandardFlags::Operations::Restore.call(at: at, reason: "bad split", keys: %w[home_hero], apply: true)
+      expect(served).to include("privacy")
+      entry = result.value[:entries].find { |e| e[:target] == "home_hero" }
+      expect([ result.code, entry[:status] ]).to eq([ :partial_failure, "failed" ]) # was applied, dropping privacy
+      expect(entry[:error]).to include("variant set is fixed")
+      expect(models::Rule.find_by!(key: "home_hero").variant_weights.keys).to contain_exactly("control", "savings", "privacy")
+    end
+  end
+
   describe "the memberships table as of a time" do
     let(:store) { StandardFlags::Runtime.store }
     let(:at) { checkpoint }

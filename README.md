@@ -789,7 +789,9 @@ tested: `:unknown_weights` (weights set before the history was kept, or a
 store without the experiment columns migration, where `srm` returns
 `history: false` and the tools say to run it), and `:untestable` (every
 period of a `sticky: false` flag's epoch once its weights change, since its
-returning units move between periods).
+returning units move between periods; and every period of a `log_exposure:`
+flag, whose ledger also holds the units outside its split, with whatever
+fallthrough or default each was served, in a share no weights describe).
 
 **Counts the gem shows** pass through `config.count_filter`, for small-cell
 suppression:

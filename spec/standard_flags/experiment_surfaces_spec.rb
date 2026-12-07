@@ -264,6 +264,22 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
   end
 
   describe "the sample ratio check" do
+    it "doesn't test a log_exposure flag, whose ledger also holds the units outside its split" do
+      define_flags do
+        instance_eval(&OperationHelpers::REGISTRY)
+        mode :logged_gates, owner: "platform", preset: :sensor, unit: :account, log_exposure: true
+      end
+      op!(ops::SetVariants, :logged_gates, weights: { "sensor" => 5_000, "on" => 5_000 })
+      op!(ops::Ramp, :logged_gates, bps: 1_000)
+      op!(ops::Start, :logged_gates)
+      (1..1_000).each { |id| StandardFlags.mode(:logged_gates, for: for_account(id)) }
+      counts = StandardFlags::Exposures.counts(:logged_gates)
+      expect(counts.keys).to contain_exactly("off", "sensor", "on")
+      srm = StandardFlags::Exposures.srm(:logged_gates)
+      expect([ srm[:status], srm[:periods].map { |period| period[:result].status } ]).to eq([ :untestable, [ :untestable ] ]) # was :mismatch
+      expect(tool("experiment_srm", "key" => "logged_gates").dig("periods", 0, "status")).to eq("untestable")
+    end
+
     it "tests each period of the epoch's weight history against its weights" do
       allow(StandardFlags::Exposures).to receive(:settle).and_return(0) # see "waits out the settle window"
       start_split({ "control" => 5_000, "savings" => 5_000 })
