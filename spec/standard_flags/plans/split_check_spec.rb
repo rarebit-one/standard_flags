@@ -186,6 +186,32 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
     end
   end
 
+  describe "a rule with variant weights", registry: proc {
+    instance_eval(&PlanHelpers::SPLIT_REGISTRY)
+    mode :logged_gates, owner: "platform", preset: :sensor, unit: :account, log_exposure: true
+  } do
+    # A clean 10% stage whose percentage splits between on and sensor: half
+    # its units are served the stored rollout value (on), so the rollout
+    # share would read 5%, not 10%.
+    it "passes, saying why, instead of reading the weights' split as a mismatch" do
+      store.put_rule(:logged_gates, status: :paused, rollout_value: "on", variant_weights: { "on" => 5_000, "sensor" => 5_000 })
+      id = start(:wide, :logged_gates)
+      settle
+      units("g", 4_000).each { |key| StandardFlags.evaluate(:logged_gates, for: for_account(key)) }
+      StandardFlags::Memo.clear!
+      served = store.first_seen_counts(rule_id: store.rule(:logged_gates).id, epoch: 1, since: Time.at(0))
+      expect(served.fetch("on").fdiv(4_000)).to be_within(0.02).of(0.05) # what the old check tested against 10%
+      target = StandardFlags::Plans::FlagTarget.new(:logged_gates, registry: StandardFlags.registry)
+      verdict = described_class.new(run(id)).check(StandardFlags::Plans::Stage.new(run_id: id, plan: nil, target: target, index: 0,
+                                                                                   bps: 0, started_at: run(id).stage_started_at))
+      expect(verdict).to have_attributes(status: :pass, counts: nil,
+                                         detail: "not applicable: the rule splits its percentage by variant weights, so a " \
+                                                 "served value doesn't say whether a unit is in it")
+      travel 3_601
+      expect(actions(tick!)).to eq([ :advanced ])
+    end
+  end
+
   describe "a plan without one" do
     let(:audit_rows) { [] }
 

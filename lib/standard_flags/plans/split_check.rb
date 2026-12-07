@@ -25,6 +25,13 @@ module StandardFlags
     # α = 0.001, valid under continuous monitoring. Nothing is tested at
     # 100%, where there is no other side.
     #
+    # Nor on a rule with variant weights (a mode split between values):
+    # units inside the percentage then get the weights' pick, not the
+    # rollout value, and units outside it get the fallthrough or the code
+    # default, which may be one of those values, so a served value doesn't
+    # say which side of the percentage a unit is on. The check passes and
+    # says so; the plan's other guards still run.
+    #
     # The counts come from the store's `first_seen_counts`, which needs the
     # first-seen migration; until it has run, the check passes and says so.
     #
@@ -73,6 +80,11 @@ module StandardFlags
         return verdict(:pass, nil, "nothing to compare at #{Plans.percent(bps)}") if bps >= Bucket::BUCKETS
 
         rule = stage.target.rule
+        if rule&.weights&.any?
+          return verdict(:pass, nil, "not applicable: the rule splits its percentage by variant weights, so a served value " \
+                                     "doesn't say whether a unit is in it")
+        end
+
         rollout = rule && (rule.rollout_value || (Runtime.wire(true) if stage.target.registry[stage.target.key]&.boolean?))
         return verdict(:pass, nil, "the rule has no rollout value to count") unless rollout
 

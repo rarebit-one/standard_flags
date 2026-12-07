@@ -122,6 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     earlier are left out, whenever they return; rows from before the
     first-seen migration have no first exposure and aren't counted.
   - A mismatch holds the plan.
+  - A rule with variant weights isn't tested (the check passes and says
+    why): its percentage serves the weights' pick, not the rollout value,
+    so the served value doesn't tell the two sides apart.
   - A plan without one says why in its transitions' evidence
     (`split_check:`), as does one whose store keeps no first exposures.
   - It decides on the exact counts, but shows them through
