@@ -105,6 +105,41 @@ RSpec.describe "ClearRule on Postgres", :db, registry: proc {
     expect(models::Rule.exists?(id)).to be(true)
   end
 
+  # Store errors carry only the error class: a driver message can name
+  # tables, columns, bound values or connection details.
+  describe "a failing query" do
+    let(:secret) { "PG::ConnectionBad: connection to server at 10.0.0.9 failed: password authentication failed for user" }
+
+    before do
+      op!(ops::Ramp, :logged_checkout, bps: 10_000)
+      op!(ops::Start, :logged_checkout)
+    end
+
+    it "reaches the Result, the report and the MCP tool as the error class only" do
+      allow(models::Exposure).to receive(:where).and_raise(ActiveRecord::StatementInvalid, secret)
+      reports = []
+      StandardFlags.config.error_reporter = ->(error, *, **) { reports << error.message }
+      result = clear(:logged_checkout, dry_run: true)
+      expect([ result.code, result.errors ]).to eq([ :store_error, [ "exposure count failed: ActiveRecord::StatementInvalid" ] ])
+      tool = StandardFlags::MCP.tool("clear_rule").call({ "key" => "logged_checkout", "reason" => "x", "expected_revision" => 2 },
+                                                        actor: system_actor)
+      expect(tool["error"]).to eq("code" => "store_error", "message" => "exposure count failed: ActiveRecord::StatementInvalid")
+      expect(reports.join).not_to include("10.0.0.9")
+    end
+
+    it "keeps count_exposures, which the readouts call, to the class too" do
+      allow(models::Exposure).to receive(:where).and_raise(ActiveRecord::StatementInvalid, secret)
+      expect { store.count_exposures(rule_id(:logged_checkout), epoch: 1) }
+        .to raise_error(StandardFlags::Runtime::StoreError, "exposure count failed: ActiveRecord::StatementInvalid")
+    end
+
+    it "gives a write the database refuses (the foreign key backstop) as the class only" do
+      store.claim_exposures(rule_id: rule_id(:logged_checkout), epoch: 1, unit: :account, entries: [ [ "7", "on" ] ], replace: false)
+      allow(StandardFlags::Runtime.store).to receive(:exposures_by_epoch).and_return({})
+      expect(clear(:logged_checkout).errors).to eq([ "write failed: ActiveRecord::InvalidForeignKey" ])
+    end
+  end
+
   describe "racing a claim" do
     before do
       op!(ops::Ramp, :logged_checkout, bps: 10_000)

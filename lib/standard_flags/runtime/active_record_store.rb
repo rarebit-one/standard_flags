@@ -238,11 +238,11 @@ module StandardFlags
       end
 
       def exposures_by_epoch(rule_id)
-        read("exposure count") { Models::Exposure.where(rule_id: rule_id).group(:epoch).count }
+        read("exposure count", quote: false) { Models::Exposure.where(rule_id: rule_id).group(:epoch).count }
       end
 
       def count_exposures(rule_id, epoch:, since: nil, before: nil)
-        read("exposure count") do
+        read("exposure count", quote: false) do
           scope = Models::Exposure.where(rule_id: rule_id, epoch: epoch)
           scope = scope.where(exposed_at: since..) if since
           scope = scope.where(exposed_at: ...before) if before

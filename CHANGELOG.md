@@ -217,6 +217,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Restore puts a rule's description back** (on a store with the
   experiment columns); it was left as it was before.
 
+### Fixed
+
+- **`count_exposures` no longer quotes the driver's message** in its
+  `StoreError` (ActiveRecord store). The exposure readouts and sample ratio
+  checks read through it, and a database error's text can name tables,
+  bound values or connection details; the error now carries only its class,
+  as the store's other reads do. (ClearRule's new `exposures_by_epoch` read
+  does the same.)
+
 ## [0.6.0] - 2026-12-07
 
 ### Upgrade notes
