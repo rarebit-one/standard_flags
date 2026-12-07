@@ -36,6 +36,15 @@ module StandardFlags
     # (:partial_failure) whose value still lists what was applied and what
     # wasn't.
     #
+    # A flag cleared (ClearRule) by T and not created again has "no stored
+    # rule" as its state at T: a rule created since is cleared again
+    # (through ClearRule, so one with members, exposures or a plan on it is
+    # refused, :failed). Rows from before a clear never drive a later state
+    # (AuditTrail#rule_states). A T before the clear creates the rule again
+    # from that time's audited state, with its salt and hash version, in
+    # exposure epoch 1 and with no weight history (a note says the epoch
+    # differs).
+    #
     # Skipped, with a note: ENV-pinned flags, flags whose static rule takes
     # precedence, flags a running or halted rollout plan targets,
     # undeclared or tombstoned keys,
@@ -49,6 +58,7 @@ module StandardFlags
     class Restore
       ACTOR = Actor.system("restore")
       NO_HISTORY = "no audit history at T; left unchanged".freeze
+      CLEARED_THEN = "no stored rule then (cleared), and none now".freeze
 
       # One target's planned write: change summaries, the rule columns to
       # set, and member groups to remove and add (unit keys stay in here).
@@ -164,11 +174,28 @@ module StandardFlags
         return Entry.new(target: target.to_s, status: "skipped", changes: [], notes: [ skip ], error: nil) if skip
 
         rule = loaded.rules.find { |r| r.key == target }
+        return cleared_entry(target, rule) if states[target] == AuditTrail::CLEARED
+
         past = plain(states[target])
         notes = []
         plan = rule_plan(target, past, rule, notes) + member_plan({ rule: target }, notes)
         bucketing = { salt: past["salt"], hash_version: past["hash_version"] } unless rule
         run(target, plan, notes, revision: rule&.lock_version, bucketing: bucketing)
+      end
+
+      # The flag's audited state at T is "no stored rule" (ClearRule). With
+      # none now there is nothing to do; a rule created since is cleared
+      # again through ClearRule, at the revision it was planned at, which
+      # refuses one with members, exposures or a plan on it.
+      def cleared_entry(target, rule)
+        name = target.to_s
+        return Entry.new(target: name, status: "unchanged", changes: [], notes: [ CLEARED_THEN ], error: nil) unless rule
+
+        changes = [ "clear the stored rule (revision #{rule.lock_version}); there was none then" ]
+        return Entry.new(target: name, status: "planned", changes: changes, notes: [], error: nil) unless @apply
+
+        result = ClearRule.call(target, actor: @actor, reason: restore_reason, expected_revision: rule.lock_version, registry: registry)
+        outcome(name, changes, [], result)
       end
 
       def cohort_entry(target, loaded)
@@ -330,12 +357,19 @@ module StandardFlags
 
         args = { attributes: plan.attributes, remove: plan.remove, add: plan.add, restored_to: @at.utc.iso8601 }
         args[:bucketing] = bucketing if bucketing
-        result = RestoreTarget.call(target, actor: @actor, reason: "restore to #{@at.utc.iso8601}: #{@reason}",
-                                            expected_revision: revision, registry: registry, **args)
-        return Entry.new(target: name, status: "applied", changes: plan.changes, notes: notes, error: nil) if result.success?
+        result = RestoreTarget.call(target, actor: @actor, reason: restore_reason, expected_revision: revision, registry: registry, **args)
+        outcome(name, plan.changes, notes, result)
+      end
 
-        Entry.new(target: name, status: "failed", changes: [], notes: notes + [ "nothing was changed; not applied: #{plan.changes.join('; ')}" ],
+      def outcome(name, changes, notes, result)
+        return Entry.new(target: name, status: "applied", changes: changes, notes: notes, error: nil) if result.success?
+
+        Entry.new(target: name, status: "failed", changes: [], notes: notes + [ "nothing was changed; not applied: #{changes.join('; ')}" ],
                   error: "#{result.code}: #{result.errors.join('; ')}")
+      end
+
+      def restore_reason
+        "restore to #{@at.utc.iso8601}: #{@reason}"
       end
 
       def report(entries)

@@ -97,5 +97,28 @@ module StandardFlags
 
       def operation_args(args) = { value: args["value"] }
     end
+
+    # Deletes a flag's stored rule (Operations::ClearRule). Destructive, so
+    # the tool needs the revision the caller read from get_flag (the
+    # operation itself takes it as optional), and `dry_run: true` makes every
+    # check and returns the rule that would go, writing nothing.
+    class ClearRule < OperationTool
+      tool_name "clear_rule"
+      description "Delete a flag's stored runtime rule, so it serves from code again (its static rule or default). " \
+                  "Needs expected_revision (from get_flag); dry_run: true checks and shows what would go, changing nothing. " \
+                  "Refused while a running or halted plan targets the flag, while it has exposures (stop it instead) or " \
+                  "members (remove them first), and while it keeps removed memberships unless purge_membership_history: " \
+                  "true deletes them too (a restore to before the clear then can't bring those members back). " \
+                  "The audit row keeps the whole rule."
+      operation Operations::ClearRule
+      arguments({ dry_run: { type: "boolean", description: "Check and show the rule that would be cleared; change nothing" },
+                  purge_membership_history: { type: "boolean",
+                                              description: "Also delete the rule's removed memberships (counts are audited)" } },
+                required: %w[expected_revision])
+
+      private
+
+      def operation_args(args) = args.slice("dry_run", "purge_membership_history").transform_keys(&:to_sym)
+    end
   end
 end

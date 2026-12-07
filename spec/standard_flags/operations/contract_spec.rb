@@ -26,8 +26,9 @@ RSpec.describe StandardFlags::Operations, registry: OperationHelpers::REGISTRY d
 
         expect(result).to be_success, -> { result.inspect }
         expect([ result.value[:store_revision], store.revision ]).to eq([ revision + 1, revision + 1 ])
-        # `revision` is what expected_revision is checked against.
-        checked = target.is_a?(Symbol) ? store.rule(target).lock_version : store.revision
+        # `revision` is what expected_revision is checked against (nil once
+        # ClearRule has deleted the rule).
+        checked = target.is_a?(Symbol) ? store.rule(target)&.lock_version : store.revision
         expect(result.value[:revision]).to eq(checked)
         expect(events.map(&:first)).to eq([ event, "change.standard_flags" ])
         expect(events.first.last).to include(actor: nil, actor_label: "system:spec", reason: "contract",

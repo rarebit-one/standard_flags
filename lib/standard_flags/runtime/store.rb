@@ -65,6 +65,10 @@ module StandardFlags
     #                                 in `epoch`, exposed at or after `since`
     #                                 and before `before` when given: exact,
     #                                 from the ledger, not exposure_counts.
+    # * exposures_by_epoch(rule_id) — `{ epoch => rows }` of the rule's rows
+    #                                 in every epoch: exact, from the ledger.
+    #                                 ClearRule reads it, with the rule
+    #                                 locked, to refuse while any remain.
     # * weight_history(rule_id)     — the rule's weight history (see
     #                                 Rule#weight_periods), which `load`
     #                                 may leave out; [] without one.
@@ -162,6 +166,19 @@ module StandardFlags
     # * lock_cohorts(keys)          — `{ key => Cohort }` for those that
     #                                 exist, locked in id order.
     # * rules_attached_to(cohort_key) — keys of rules that attach a cohort.
+    # * count_removed_members(rule) — the rule's removed memberships (the
+    #                                 history members_at reads), which still
+    #                                 reference its row.
+    # * delete_rule(rule, removed_members: false)
+    #                               — deletes the locked rule's row (ClearRule),
+    #                                 first deleting its removed memberships
+    #                                 when `removed_members` is true; returns
+    #                                 how many it deleted. The caller has
+    #                                 checked that no live membership or
+    #                                 exposure references the row; a store
+    #                                 with foreign keys raises if one does.
+    #                                 Optional: a store whose transaction
+    #                                 lacks it can't take ClearRule.
     # * upsert_members(owner, unit:, unit_keys:, value:, expires_at:)
     #                               — adds live memberships to a Rule or
     #                                 Cohort. A live one whose value or expiry
@@ -309,6 +326,10 @@ module StandardFlags
       end
 
       def count_exposures(_rule_id, epoch:, since: nil, before: nil) # rubocop:disable Lint/UnusedMethodArgument
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def exposures_by_epoch(_rule_id)
         raise StoreError, "#{self.class} does not keep exposures"
       end
 

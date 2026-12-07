@@ -8,6 +8,11 @@ module StandardFlags
   class AuditTrail
     # The audit rows that carry a rule's full after-state.
     RULE_EVENTS = (Events::FLAG_EVENTS.values + Events::COHORT_EVENTS.values_at(:attached, :detached)).freeze
+    CLEARED_EVENT = Events::FLAG_EVENTS[:cleared]
+
+    # A rule's state in rule_states when it was cleared (ClearRule) and not
+    # created again: no stored rule.
+    CLEARED = :cleared
 
     def self.available?
       defined?(::StandardAudit::AuditLog) ? true : false
@@ -17,21 +22,34 @@ module StandardFlags
       @log = log
     end
 
-    # `{ key Symbol => after-state Hash (String keys) }` for every rule with
-    # an audit row at or before `at`: the after-state of the row with the
-    # highest revision (lock_version), so rows that share a timestamp still
-    # order correctly.
+    # `{ key Symbol => after-state Hash (String keys), or CLEARED }` for
+    # every rule with an audit row at or before `at`: the after-state of the
+    # row with the highest revision (lock_version), so rows that share a
+    # timestamp still order correctly.
+    #
+    # A ClearRule row (`standard_flags.flag.cleared`, `after: nil`) ends the
+    # rule: a rule created again afterwards starts from lock_version 0, so
+    # rows from before the clear (a lower store_revision, which never goes
+    # back) are left out, and a rule cleared and not created again by `at`
+    # is CLEARED, "no stored rule then".
     def rule_states(at)
-      rows = @log.where(event_type: RULE_EVENTS).where(occurred_at: ..at).reverse_chronological.pluck(:metadata)
-      rows.each_with_object({}) do |metadata, states|
+      rows = @log.where(event_type: RULE_EVENTS).where(occurred_at: ..at).reverse_chronological.pluck(:event_type, :metadata)
+      rows = rows.filter_map do |event, metadata|
         metadata = parse(metadata)
-        key = metadata["key"]
-        after = metadata["after"]
-        next unless key && after.is_a?(Hash)
-
-        current = states[key.to_sym]
-        states[key.to_sym] = after if current.nil? || after["lock_version"].to_i > current["lock_version"].to_i
+        [ event, metadata["key"].to_sym, metadata ] if metadata["key"]
       end
+      cleared = rows.each_with_object({}) do |(event, key, metadata), found|
+        found[key] = [ found[key] || -1, metadata["store_revision"].to_i ].max if event == CLEARED_EVENT
+      end
+      rows.each_with_object({}) do |(_, key, metadata), states|
+        next if cleared.key?(key) && metadata["store_revision"].to_i <= cleared[key]
+
+        after = metadata["after"]
+        next unless after.is_a?(Hash)
+
+        current = states[key]
+        states[key] = after if current.nil? || after["lock_version"].to_i > current["lock_version"].to_i
+      end.then { |states| cleared.keys.to_h { |key| [ key, CLEARED ] }.merge(states) }
     end
 
     # The newest `limit` rows about one flag, as the admin page shows them:

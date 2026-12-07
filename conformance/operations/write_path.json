@@ -1,5 +1,5 @@
 {
-  "description": "The write path: operations applied in order to an empty store, then evaluations. Each step names an operation (snake_case: ramp, set_value, add_members, ...), its target (a flag key, or cohort:<key>), its arguments as stored strings, an optional expected_revision, and the failure code it must return when it is refused (\"fails\"). A set_value with a value on a draft rule (including the one it creates) starts it in the same write; every other operation leaves a draft a draft. Steps run as a system actor that the policy allows. Rules created by a step take the flag's bucketing:, so bucket numbers in case names are the v2 rollout bucket (see bucket_vectors.json).",
+  "description": "The write path: operations applied in order to an empty store, then evaluations. Each step names an operation (snake_case: ramp, set_value, add_members, ...), its target (a flag key, or cohort:<key>), its arguments as stored strings, an optional expected_revision, and the failure code it must return when it is refused (\"fails\"). A set_value with a value on a draft rule (including the one it creates) starts it in the same write; every other operation leaves a draft a draft. clear_rule deletes a stored rule (the flag then serves from code), and is refused while the rule has members or exposures. Steps run as a system actor that the policy allows. Rules created by a step take the flag's bucketing:, so bucket numbers in case names are the v2 rollout bucket (see bucket_vectors.json).",
   "suite": "operations",
   "scope": "server",
   "registry": {
@@ -870,6 +870,116 @@
             "variant": "control",
             "reason": "DEFAULT",
             "rule_id": null,
+            "error_code": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "clear_rule deletes the stored rule, so the code default serves; clearing again finds no rule",
+      "steps": [
+        {
+          "op": "set_value",
+          "target": "global_banner",
+          "args": {
+            "value": "on"
+          }
+        },
+        {
+          "op": "clear_rule",
+          "target": "global_banner",
+          "expected_revision": 1
+        },
+        {
+          "op": "clear_rule",
+          "target": "global_banner",
+          "fails": "invalid"
+        }
+      ],
+      "checks": [
+        {
+          "flag": "global_banner",
+          "environment": "production",
+          "context": {},
+          "expected": {
+            "value": false,
+            "variant": "off",
+            "reason": "DEFAULT",
+            "rule_id": null,
+            "error_code": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "clear_rule takes expected_revision like any write",
+      "steps": [
+        {
+          "op": "set_value",
+          "target": "global_banner",
+          "args": {
+            "value": "on"
+          }
+        },
+        {
+          "op": "clear_rule",
+          "target": "global_banner",
+          "expected_revision": 0,
+          "fails": "stale_revision"
+        }
+      ],
+      "checks": [
+        {
+          "flag": "global_banner",
+          "environment": "production",
+          "context": {},
+          "expected": {
+            "value": true,
+            "variant": "on",
+            "reason": "TARGETING_MATCH",
+            "rule_id": "fallthrough",
+            "error_code": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "clear_rule refuses a rule with members, which still serve",
+      "steps": [
+        {
+          "op": "add_members",
+          "target": "new_checkout",
+          "args": {
+            "keys": [
+              "acct_1"
+            ],
+            "value": "on"
+          }
+        },
+        {
+          "op": "start",
+          "target": "new_checkout"
+        },
+        {
+          "op": "clear_rule",
+          "target": "new_checkout",
+          "fails": "invalid"
+        }
+      ],
+      "checks": [
+        {
+          "flag": "new_checkout",
+          "environment": "production",
+          "context": {
+            "units": {
+              "account": "acct_1"
+            }
+          },
+          "expected": {
+            "value": true,
+            "variant": "on",
+            "reason": "TARGETING_MATCH",
+            "rule_id": "allow",
             "error_code": null
           }
         }

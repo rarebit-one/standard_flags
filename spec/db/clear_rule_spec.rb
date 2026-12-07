@@ -1,0 +1,174 @@
+require "spec_helper"
+
+# ClearRule on Postgres: the rule row deleted under its lock, with the
+# foreign keys from memberships and exposures as a backstop; removed
+# memberships deleted only when asked; a claim racing the clear; and the
+# audit row read back through AuditTrail, where the clear ends the rule.
+RSpec.describe "ClearRule on Postgres", :db, registry: proc {
+  instance_eval(&OperationHelpers::REGISTRY)
+  flag :logged_checkout, owner: "payments", remove_by: "2027-01-01", final: true, unit: :account, log_exposure: true
+} do
+  let(:models) { StandardFlags::Runtime::Models }
+  let(:ops) { OperationHelpers::Ops }
+  let(:store) { StandardFlags::Runtime.store }
+
+  def self.audit_log
+    @audit_log ||= Class.new(ActiveRecord::Base) do
+      self.table_name = "audit_logs"
+      scope :reverse_chronological, -> { order(occurred_at: :desc, created_at: :desc) }
+    end
+  end
+
+  def install_standard_audit
+    log = self.class.audit_log
+    config = Struct.new(:enabled, :subscriptions, :raise_on_audit_write_error).new(true, [], true)
+    operation = Module.new do
+      def self.included(base)
+        base.extend(Module.new { def audits(*) = nil })
+      end
+
+      private
+
+      define_method(:audit!) do |action, actor: nil, metadata: {}, **|
+        log.create!(event_type: action, actor_type: actor&.class&.name, metadata: metadata, occurred_at: Time.current)
+      end
+    end
+    operation.const_set(:DeclarationError, Class.new(StandardError))
+    audit = Module.new { define_singleton_method(:config) { config } }
+    audit.const_set(:Operation, operation)
+    audit.const_set(:AuditLog, log)
+    stub_const("StandardAudit", audit)
+  end
+
+  before do
+    require "standard_flags/runtime/active_record_store"
+    StandardFlags.config.runtime_rules = true
+    StandardFlags.config.track_evaluations = false
+    StandardFlags.config.error_reporter = ->(*) { nil }
+    install_standard_audit
+  end
+
+  after { StandardFlags::Operations::Audit.reset! }
+
+  def clear(key, **args)
+    op(ops::ClearRule, key, **args)
+  end
+
+  def rule_id(key)
+    models::Rule.where(key: key.to_s).pick(:id)
+  end
+
+  it "deletes the row, bumps the revision and writes an audit row with the whole rule before and nothing after" do
+    op!(ops::SetValue, :global_banner, value: true)
+    op!(ops::SetConditions, :global_banner, platforms: %w[ios])
+    revision = models::State.pick(:revision)
+
+    result = clear(:global_banner, expected_revision: 2)
+    expect(result).to be_success, -> { result.inspect }
+    expect([ models::Rule.where(key: "global_banner").exists?, models::State.pick(:revision) ]).to eq([ false, revision + 1 ])
+    row = self.class.audit_log.find_by!(event_type: "standard_flags.flag.cleared")
+    expect(row.metadata).to include("key" => "global_banner", "after" => nil, "cleared_revision" => 2, "removed_members" => 0,
+                                    "store_revision" => revision + 1)
+    expect(row.metadata["before"]).to include("status" => "running", "fallthrough_value" => "on", "weight_history" => [],
+                                              "conditions" => { "platforms" => [ "ios" ] }, "lock_version" => 2)
+    expect(StandardFlags.evaluate(:global_banner)).to have_attributes(value: false, reason: "DEFAULT")
+  end
+
+  it "refuses live members; deletes removed ones only with purge_membership_history: true" do
+    op!(ops::AddMembers, :new_checkout, keys: %w[acct-7731 acct-7732])
+    expect(clear(:new_checkout).errors.first).to include("has 2 member(s)")
+    op!(ops::RemoveMembers, :new_checkout, keys: %w[acct-7731 acct-7732])
+    id = rule_id(:new_checkout)
+    expect([ clear(:new_checkout).errors.first, models::Membership.where(rule_id: id).count ])
+      .to match([ include("keeps 2 removed membership(s)"), 2 ])
+
+    expect(clear(:new_checkout, purge_membership_history: true).value).to include(removed_members: 2)
+    expect([ models::Membership.where(rule_id: id).count, models::Rule.exists?(id) ]).to eq([ 0, false ])
+    metadata = self.class.audit_log.find_by!(event_type: "standard_flags.flag.cleared").metadata
+    expect(metadata).to include("removed_members" => 2).and(satisfy { |m| !m.to_json.include?("acct-7731") })
+  end
+
+  it "refuses a rule with exposures in any epoch" do
+    op!(ops::Ramp, :logged_checkout, bps: 10_000)
+    op!(ops::Start, :logged_checkout)
+    store.claim_exposures(rule_id: rule_id(:logged_checkout), epoch: 1, unit: :account, entries: [ [ "7", "on" ] ], replace: false)
+    expect(clear(:logged_checkout).errors.first).to include("(1 in epoch 1)")
+    expect(models::Rule.where(key: "logged_checkout").exists?).to be(true)
+  end
+
+  it "keeps the foreign keys as a backstop: a delete with an exposure still referencing the row fails and rolls back" do
+    op!(ops::Ramp, :logged_checkout, bps: 10_000)
+    id = rule_id(:logged_checkout)
+    store.claim_exposures(rule_id: id, epoch: 1, unit: :account, entries: [ [ "7", "on" ] ], replace: false)
+    allow(StandardFlags::Runtime.store).to receive(:exposures_by_epoch).and_return({})
+    expect(clear(:logged_checkout).code).to eq(:store_error)
+    expect(models::Rule.exists?(id)).to be(true)
+  end
+
+  describe "racing a claim" do
+    before do
+      op!(ops::Ramp, :logged_checkout, bps: 10_000)
+      op!(ops::Start, :logged_checkout)
+    end
+
+    # A host transaction that claims (which locks the rule row) and holds
+    # it open until `release` is pushed to.
+    def hold_claim(id, release)
+      claimed = Queue.new
+      thread = Thread.new do
+        models::Record.connection_pool.with_connection do
+          models::Record.transaction do
+            store.claim_exposures(rule_id: id, epoch: 1, unit: :account, entries: [ [ "7", "on" ] ], replace: false)
+            claimed << true
+            release.pop
+          end
+        end
+      end
+      claimed.pop
+      thread
+    end
+
+    # The clear waits on the row, then sees the claim once it commits.
+    it "waits for a claim holding the rule row, then refuses on its exposure" do
+      id = rule_id(:logged_checkout)
+      release = Queue.new
+      claimer = hold_claim(id, release)
+      clearing = Thread.new { models::Record.connection_pool.with_connection { clear(:logged_checkout) } }
+      expect(clearing.join(0.3)).to be_nil # still waiting on the row lock
+      release << true
+      claimer.join
+      result = clearing.value
+      expect([ result.code, models::Rule.exists?(id) ]).to eq([ :invalid, true ])
+      expect(result.errors.first).to include("(1 in epoch 1)")
+    end
+
+    it "leaves nothing for a claim that lands after the clear: the claim fails on the foreign key, inserting nothing" do
+      id = rule_id(:logged_checkout)
+      expect(clear(:logged_checkout)).to be_success
+      expect do
+        store.claim_exposures(rule_id: id, epoch: 1, unit: :account, entries: [ [ "7", "on" ] ], replace: false)
+      end.to raise_error(StandardFlags::Runtime::StoreError)
+      expect(models::Exposure.count).to eq(0)
+    end
+  end
+
+  it "ends the rule in AuditTrail: a restore after the clear clears the rule created since, before it creates it again" do
+    op!(ops::SetValue, :global_banner, value: true)
+    op!(ops::SetConditions, :global_banner, platforms: %w[ios])
+    before_clear = checkpoint
+    op!(ops::ClearRule, :global_banner)
+    after_clear = checkpoint
+    op!(ops::SetValue, :global_banner, value: false)
+
+    trail = StandardFlags::AuditTrail.new
+    expect([ trail.rule_states(Time.now)[:global_banner].values_at("fallthrough_value", "lock_version"),
+             trail.rule_states(after_clear)[:global_banner] ]).to eq([ [ "off", 1 ], StandardFlags::AuditTrail::CLEARED ])
+
+    restore = ->(at) { StandardFlags::Operations::Restore.call(at: at, keys: %w[global_banner], apply: true, reason: "spec") }
+    expect(restore.call(after_clear)).to be_success
+    expect(models::Rule.where(key: "global_banner").exists?).to be(false)
+    expect(restore.call(before_clear)).to be_success
+    expect(models::Rule.find_by!(key: "global_banner")).to have_attributes(status: "running", fallthrough_value: "on",
+                                                                          conditions: { "platforms" => [ "ios" ] })
+  end
+end

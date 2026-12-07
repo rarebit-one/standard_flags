@@ -17,9 +17,20 @@ module RestoreHelpers
       ActiveSupport::Notifications.unsubscribe(@subscriber)
     end
 
+    # Through AuditTrail itself, over the rows recorded by `at`, newest
+    # first, as standard_audit's query API would return them.
     def rule_states(at)
-      @rows.select { |time, name, _| time <= at && StandardFlags::AuditTrail::RULE_EVENTS.include?(name) }
-           .each_with_object({}) { |(_, _, metadata), states| states[metadata["key"].to_sym] = metadata["after"] }
+      rows = @rows.select { |time, name, _| time <= at && StandardFlags::AuditTrail::RULE_EVENTS.include?(name) }.reverse
+      # Not AuditTrail.new: specs stub it to return this trail.
+      StandardFlags::AuditTrail.allocate.tap { |trail| trail.send(:initialize, Log.new(rows)) }.rule_states(at)
+    end
+
+    # The query calls AuditTrail#rule_states makes, over rows already
+    # filtered and ordered.
+    Log = Struct.new(:rows) do
+      def where(*, **) = self
+      def reverse_chronological = self
+      def pluck(*columns) = rows.map { |time, name, metadata| columns.map { |c| { occurred_at: time, event_type: name, metadata: metadata }.fetch(c) } }
     end
   end
 

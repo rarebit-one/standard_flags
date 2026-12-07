@@ -285,6 +285,10 @@ module StandardFlags
         end
       end
 
+      def exposures_by_epoch(rule_id)
+        @mutex.synchronize { @exposures.values.select { |e| e.rule_id == rule_id }.map(&:epoch).tally }
+      end
+
       def weight_history(rule_id)
         @mutex.synchronize { @rules.each_value.find { |rule| rule.id == rule_id }&.weight_history || [] }
       end
@@ -419,7 +423,8 @@ module StandardFlags
         end
 
         %i[lock_rule create_rule save_rule lock_cohort lock_cohorts create_cohort save_cohort rules_attached_to
-           upsert_members remove_members count_members lock_revision bump_revision].each do |name|
+           upsert_members remove_members count_members count_removed_members delete_rule lock_revision
+           bump_revision].each do |name|
           define_method(name) { |*args, **kwargs| @store.__send__(:"tx_#{name}", *args, **kwargs) }
         end
 
@@ -530,6 +535,25 @@ module StandardFlags
       def tx_count_members(owner, now: nil)
         rule_id, cohort_id = owner_of(owner)
         @memberships.count { |m| m.rule_id == rule_id && m.cohort_id == cohort_id && (now.nil? || m.live?(now)) }
+      end
+
+      def tx_count_removed_members(rule)
+        @removed.count { |removed| removed.membership.rule_id == rule.id }
+      end
+
+      # As the database's foreign keys would, refuses while a live
+      # membership or an exposure references the rule.
+      def tx_delete_rule(rule, removed_members: false)
+        if @memberships.any? { |m| m.rule_id == rule.id } || @exposures.each_value.any? { |e| e.rule_id == rule.id }
+          raise StoreError, "rule delete failed: rows still reference it"
+        end
+        if !removed_members && tx_count_removed_members(rule).positive?
+          raise StoreError, "rule delete failed: removed memberships still reference it"
+        end
+
+        deleted, @removed = @removed.partition { |removed| removed.membership.rule_id == rule.id }
+        @rules.delete(rule.key)
+        deleted.size
       end
 
       def tx_lock_revision

@@ -600,4 +600,59 @@ RSpec.describe StandardFlags::Operations::Restore, registry: OperationHelpers::R
       expect(restore(at, actor: nil)).to have_attributes(code: :actor_missing)
     end
   end
+
+  describe "a cleared rule (ClearRule)" do
+    let!(:before_clear) do
+      op!(ops::SetValue, :global_banner, value: true)
+      op!(ops::SetConditions, :global_banner, platforms: %w[ios])
+      checkpoint
+    end
+    let!(:after_clear) do
+      op!(OperationHelpers::Ops::ClearRule, :global_banner)
+      checkpoint
+    end
+
+    it "to a time before the clear creates the rule again from that time's state, with its salt" do
+      salt = trail.rows.find { |_, name, _| name == "standard_flags.flag.cleared" }.last.dig("before", "salt")
+      result = restore(before_clear, keys: %w[global_banner], apply: true)
+      expect(entry(result, :global_banner)).to include(status: "applied")
+      expect(store.rule(:global_banner)).to have_attributes(status: "running", fallthrough_value: "on", salt: salt,
+                                                            conditions: { "platforms" => [ "ios" ] })
+    end
+
+    it "to a time after the clear leaves a flag with no rule alone" do
+      expect(entry(restore(after_clear, keys: %w[global_banner]), :global_banner))
+        .to include(status: "unchanged", notes: [ described_class::CLEARED_THEN ])
+    end
+
+    it "to a time after the clear clears a rule created since, through ClearRule" do
+      op!(ops::SetValue, :global_banner, value: false)
+      planned = entry(restore(after_clear, keys: %w[global_banner]), :global_banner)
+      expect(planned).to include(status: "planned", changes: [ "clear the stored rule (revision 1); there was none then" ])
+
+      events = events_during { expect(restore(after_clear, keys: %w[global_banner], apply: true)).to be_success }
+      cleared = events.find { |name, _| name == "standard_flags.flag.cleared" }.last
+      expect(cleared).to include(reason: "restore to #{after_clear.utc.iso8601}: bad change", actor_label: "system:restore")
+      expect(store.rule(:global_banner)).to be_nil
+    end
+
+    it "reads the rule created since, not the older rule's higher revisions, once it exists" do
+      op!(ops::SetValue, :global_banner, value: false)
+      now = checkpoint
+      expect(trail.rule_states(now)[:global_banner]).to include("fallthrough_value" => "off", "lock_version" => 1)
+      expect(trail.rule_states(after_clear)[:global_banner]).to eq(StandardFlags::AuditTrail::CLEARED)
+      expect(trail.rule_states(before_clear)[:global_banner]).to include("lock_version" => 2)
+    end
+
+    it "fails that target, changing nothing, when ClearRule refuses the rule created since" do
+      op!(ops::SetValue, :new_checkout, value: true)
+      op!(OperationHelpers::Ops::ClearRule, :new_checkout)
+      cleared_at = checkpoint
+      op!(ops::AddMembers, :new_checkout, keys: %w[acct-7731])
+      result = restore(cleared_at, keys: %w[new_checkout], apply: true)
+      expect(result.code).to eq(:partial_failure)
+      expect(entry(result, :new_checkout)[:error]).to include("invalid:", "member(s)", "RemoveMembers")
+      expect(store.rule(:new_checkout).member_count).to eq(1)
+    end
+  end
 end

@@ -52,7 +52,8 @@ module OperationHelpers
     [ "SetDescription", Ops::SetDescription, :home_hero, { description: "Hero copy test" }, nil, "standard_flags.flag.described" ],
     [ "ImportExperiment", Ops::ImportExperiment, :imported_hero,
       { salt: "hero-import", status: "running", weights: { control: 34, savings: 33, privacy: 33 }, since: Time.utc(2026, 10, 20, 9) },
-      nil, "standard_flags.flag.imported" ]
+      nil, "standard_flags.flag.imported" ],
+    [ "ClearRule", Ops::ClearRule, :new_checkout, {}, RUNNING, "standard_flags.flag.cleared" ]
   ].freeze
 
   def system_actor
