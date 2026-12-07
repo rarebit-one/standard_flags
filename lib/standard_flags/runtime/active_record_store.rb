@@ -237,8 +237,12 @@ module StandardFlags
         epoch.nil? ? scope : scope.where(epoch: epoch)
       end
 
+      def exposures_by_epoch(rule_id)
+        read("exposure count", quote: false) { Models::Exposure.where(rule_id: rule_id).group(:epoch).count }
+      end
+
       def count_exposures(rule_id, epoch:, since: nil, before: nil)
-        read("exposure count") do
+        read("exposure count", quote: false) do
           scope = Models::Exposure.where(rule_id: rule_id, epoch: epoch)
           scope = scope.where(exposed_at: since..) if since
           scope = scope.where(exposed_at: ...before) if before
@@ -608,6 +612,20 @@ module StandardFlags
           Models::Rule.where("cohorts @> ?", [ { cohort: cohort_key.to_s } ].to_json).order(:key).pluck(:key).map(&:to_sym)
         end
 
+        def count_removed_members(rule)
+          removed_members_of(rule).count
+        end
+
+        # One DELETE by id: the row is locked (lock_rule), so no
+        # optimistic-lock check is needed. The foreign keys from memberships
+        # and exposures refuse it if either still references the row.
+        def delete_rule(rule, removed_members: false)
+          deleted = removed_members ? removed_members_of(rule).delete_all : 0
+          Models::Rule.where(id: rule.id).delete_all
+          @rules.delete(rule.key.to_s)
+          deleted
+        end
+
         # A live membership whose value or expiry changes is versioned, not
         # edited: its row is marked removed and a new one inserted, so
         # members_at (Restore) reads the value it had at any time within the
@@ -696,6 +714,10 @@ module StandardFlags
 
         def members_of(owner)
           Models::Membership.where(owner_column(owner) => owner.id, removed_at: nil)
+        end
+
+        def removed_members_of(rule)
+          Models::Membership.where(rule_id: rule.id).where.not(removed_at: nil)
         end
 
         def owner_column(owner)

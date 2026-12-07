@@ -99,6 +99,8 @@ module StandardFlags
         key = fetch("KEY")
         return refuse(task, "KEY= is required") unless key
 
+        return clear(key, reason) if task == :clear
+
         operation, args = operation_for(task)
         report(task, key, operation.call(key, actor: ACTOR, reason: reason, registry: @registry, **args))
       rescue ArgumentError => e
@@ -119,6 +121,26 @@ module StandardFlags
         when :members_remove then [ Operations::RemoveMembers, { keys: keys, **optional("UNIT" => :unit) } ]
         else raise ArgumentError, "unknown task #{task.inspect}"
         end
+      end
+
+      # flags:clear: ClearRule, a dry run with DRY_RUN=1.
+      def clear(key, reason)
+        revision = fetch("EXPECTED_REVISION")&.then { |text| Integer(text, 10) }
+        result = Operations::ClearRule.call(key, actor: ACTOR, reason: reason, registry: @registry, expected_revision: revision,
+                                                 dry_run: @env["DRY_RUN"] == "1",
+                                                 purge_membership_history: @env["PURGE_MEMBERSHIP_HISTORY"] == "1")
+        return refuse_result("flags:clear #{key}", result) unless result.success?
+
+        value = result.value
+        history = "#{value[:removed_members]} removed membership(s)"
+        message = if value[:dry_run]
+          "flags:clear #{key}: dry run ok, would clear revision #{value[:revision]} (status #{value[:cleared][:status]}" \
+            "#{", deleting #{history}" if value[:removed_members].positive?}); unset DRY_RUN to clear"
+        else
+          "flags:clear #{key}: ok, cleared revision #{value[:cleared_revision]} (status #{value[:cleared][:status]}, " \
+            "#{history} deleted); the flag serves from code"
+        end
+        Outcome.new(ok: true, message: message)
       end
 
       def purge(reason)

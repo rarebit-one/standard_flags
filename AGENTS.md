@@ -68,7 +68,7 @@ lib/standard_flags/
 ├── diagnostics.rb / health_check.rb# Diagnostics hash; opt-in standard_health check
 ├── runtime.rb + runtime/            # Runtime rules: stores, cache, resolver, evaluation and compat trackers
 ├── operations.rb + operations/     # The write path: audited operations (experiments.rb: SetWeights, Restart,
-│                                   #   SetDescription), validation, audit, restore
+│                                   #   SetDescription; clear_rule.rb: ClearRule), validation, audit, restore
 ├── mcp.rb + mcp/                   # Operator tools (list/get/write flags, members, cohorts, experiments); no MCP framework;
 │                                   #   mcp/gating.rb gates an app's own tools on flags
 ├── audit_trail.rb                  # Reads write-path history back from standard_audit's audit_logs

@@ -600,4 +600,118 @@ RSpec.describe StandardFlags::Operations::Restore, registry: OperationHelpers::R
       expect(restore(at, actor: nil)).to have_attributes(code: :actor_missing)
     end
   end
+
+  describe "a cleared rule (ClearRule)" do
+    let!(:before_clear) do
+      op!(ops::SetValue, :global_banner, value: true)
+      op!(ops::SetConditions, :global_banner, platforms: %w[ios])
+      checkpoint
+    end
+    let!(:after_clear) do
+      op!(OperationHelpers::Ops::ClearRule, :global_banner)
+      checkpoint
+    end
+
+    it "to a time before the clear creates the rule again from that time's state, with its salt" do
+      salt = trail.rows.find { |_, name, _| name == "standard_flags.flag.cleared" }.last.dig("before", "salt")
+      result = restore(before_clear, keys: %w[global_banner], apply: true)
+      expect(entry(result, :global_banner)).to include(status: "applied")
+      expect(store.rule(:global_banner)).to have_attributes(status: "running", fallthrough_value: "on", salt: salt,
+                                                            conditions: { "platforms" => [ "ios" ] })
+    end
+
+    it "to a time after the clear leaves a flag with no rule alone" do
+      expect(entry(restore(after_clear, keys: %w[global_banner]), :global_banner))
+        .to include(status: "unchanged", notes: [ described_class::CLEARED_THEN ])
+    end
+
+    it "to a time after the clear clears a rule created since, through ClearRule" do
+      op!(ops::SetValue, :global_banner, value: false)
+      planned = entry(restore(after_clear, keys: %w[global_banner]), :global_banner)
+      expect(planned).to include(status: "planned", changes: [ "clear the stored rule (revision 1); there was none then" ])
+
+      events = events_during { expect(restore(after_clear, keys: %w[global_banner], apply: true)).to be_success }
+      cleared = events.find { |name, _| name == "standard_flags.flag.cleared" }.last
+      expect(cleared).to include(reason: "restore to #{after_clear.utc.iso8601}: bad change", actor_label: "system:restore")
+      expect(store.rule(:global_banner)).to be_nil
+    end
+
+    it "reads the rule created since, not the older rule's higher revisions, once it exists" do
+      op!(ops::SetValue, :global_banner, value: false)
+      now = checkpoint
+      expect(trail.rule_states(now)[:global_banner]).to include("fallthrough_value" => "off", "lock_version" => 1)
+      expect(trail.rule_states(after_clear)[:global_banner]).to eq(StandardFlags::AuditTrail::CLEARED)
+      expect(trail.rule_states(before_clear)[:global_banner]).to include("lock_version" => 2)
+    end
+
+    it "pre-checks a planned clear in the dry run, saying it would be refused" do
+      op!(ops::SetValue, :new_checkout, value: true)
+      op!(OperationHelpers::Ops::ClearRule, :new_checkout)
+      cleared_at = checkpoint
+      op!(ops::AddMembers, :new_checkout, keys: %w[acct-7731])
+      planned = entry(restore(cleared_at, keys: %w[new_checkout]), :new_checkout)
+      expect(planned).to include(status: "planned", notes: [ include("would be refused: invalid:", "has 1 member(s)") ])
+      expect(entry(restore(after_clear, keys: %w[global_banner]), :global_banner)[:notes]).to eq([ described_class::CLEARED_THEN ])
+    end
+
+    it "notes a later clear that deleted removed memberships, which members at T came from" do
+      op!(ops::SetValue, :new_checkout, value: true)
+      op!(ops::AddMembers, :new_checkout, keys: %w[acct-7731 acct-7732])
+      with_members = checkpoint
+      op!(ops::RemoveMembers, :new_checkout, keys: %w[acct-7731 acct-7732])
+      op!(OperationHelpers::Ops::ClearRule, :new_checkout, purge_membership_history: true)
+      result = restore(with_members, keys: %w[new_checkout], apply: true)
+      expect(entry(result, :new_checkout)[:notes])
+        .to include(match(/\Athe clear at \S+ deleted 2 removed membership\(s\); members at T can't be restored\z/))
+      expect(member_keys(rule: :new_checkout)).to eq([])
+    end
+
+    it "keeps skipping tombstoned and undeclared keys, which ClearRule may now clear" do
+      store.put_rule(:old_banner, status: :running)
+      expect(entry(restore(after_clear, keys: %w[old_banner]), :old_banner)).to include(status: "skipped", notes: [ "tombstoned flag" ])
+    end
+
+    it "fails that target, changing nothing, when ClearRule refuses the rule created since" do
+      op!(ops::SetValue, :new_checkout, value: true)
+      op!(OperationHelpers::Ops::ClearRule, :new_checkout)
+      cleared_at = checkpoint
+      op!(ops::AddMembers, :new_checkout, keys: %w[acct-7731])
+      result = restore(cleared_at, keys: %w[new_checkout], apply: true)
+      expect(result.code).to eq(:partial_failure)
+      expect(entry(result, :new_checkout)[:error]).to include("invalid:", "member(s)", "RemoveMembers")
+      expect(store.rule(:new_checkout).member_count).to eq(1)
+    end
+  end
+
+  describe "a rule's description" do
+    it "is put back, and a long one is shortened in the plan" do
+      op!(ops::SetVariants, :home_hero, weights: { control: 5_000, savings: 5_000 })
+      op!(ops::SetDescription, :home_hero, description: "Hero copy test")
+      at = checkpoint
+      op!(ops::SetDescription, :home_hero, description: "x" * 60)
+      planned = entry(restore(at, keys: %w[home_hero]), :home_hero)
+      expect(planned[:changes]).to eq([ %(description "#{'x' * 39}…" → "Hero copy test") ])
+      expect(restore(at, keys: %w[home_hero], apply: true)).to be_success
+      expect(store.rule(:home_hero).description).to eq("Hero copy test")
+    end
+
+    it "comes back with a rule created again from before a clear" do
+      op!(ops::SetVariants, :home_hero, weights: { control: 5_000, savings: 5_000 })
+      op!(ops::SetDescription, :home_hero, description: "Hero copy test")
+      at = checkpoint
+      op!(ops::ClearRule, :home_hero)
+      expect(restore(at, keys: %w[home_hero], apply: true)).to be_success
+      expect(store.rule(:home_hero)).to have_attributes(description: "Hero copy test", variant_weights: { "control" => 5_000, "savings" => 5_000 })
+    end
+
+    it "is noted, not planned, on a store that keeps no descriptions" do
+      op!(ops::SetVariants, :home_hero, weights: { control: 5_000, savings: 5_000 })
+      op!(ops::SetDescription, :home_hero, description: "Hero copy test")
+      at = checkpoint
+      op!(ops::SetDescription, :home_hero, description: nil)
+      allow(store).to receive(:experiment_columns?).and_return(false)
+      expect(entry(restore(at, keys: %w[home_hero]), :home_hero))
+        .to include(status: "unchanged", notes: [ "description differs, and the store keeps none; kept" ])
+    end
+  end
 end

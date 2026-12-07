@@ -12,7 +12,9 @@ module StandardFlags
     # * actor, reason
     # * before, after — the rule's (or cohort's) audit state, as in the
     #   audit row: Symbol keys, values in their stored form ("on", "off",
-    #   "sensor")
+    #   "sensor"). `after` is nil for ClearRule (`standard_flags.flag.cleared`,
+    #   which deletes the rule), and so are `status` and the event payload's
+    #   `revision`.
     # * details    — what else the operation reports: `started:` for
     #   SetValue, `unit:`/`value:`/counts for members, `cohort:` for
     #   AttachCohort, `restored_to:` for Restore. Never unit keys.

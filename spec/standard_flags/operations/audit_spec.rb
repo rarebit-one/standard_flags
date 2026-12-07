@@ -418,7 +418,7 @@ RSpec.describe StandardFlags::Operations::Audit, registry: OperationHelpers::REG
     expect(StandardFlags::Events.auditable).to include("standard_flags.flag.restored", "standard_flags.cohort.restored",
                                                        "standard_flags.flag.probed")
     expect(StandardFlags::Events.auditable).to include("standard_flags.plan.started", "standard_flags.plan.halted")
-    expect(StandardFlags::Events.auditable.size).to eq(30)
+    expect(StandardFlags::Events.auditable.size).to eq(31)
     expect(StandardFlags::Events.auditable).to be_frozen
   end
 end

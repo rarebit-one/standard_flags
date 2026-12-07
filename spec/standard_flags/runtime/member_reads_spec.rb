@@ -101,7 +101,10 @@ RSpec.describe "member reads", registry: OperationHelpers::REGISTRY do
 
         def reverse_chronological = self
         def limit(_) = self
-        def pluck(*columns) = columns == [ :metadata ] ? @rows.map(&:last) : @rows
+        def pluck(*columns)
+          index = { event_type: 0, occurred_at: 1, metadata: 2 }
+          @rows.map { |row| columns.size == 1 ? row[index.fetch(columns.first)] : columns.map { |c| row[index.fetch(c)] } }
+        end
       end
     end
 
@@ -118,6 +121,33 @@ RSpec.describe "member reads", registry: OperationHelpers::REGISTRY do
       expect(states).to eq(a: { "lock_version" => 3, "status" => "paused" })
       expect(fake.queries.first).to eq(event_type: described_class::RULE_EVENTS)
       expect(fake.queries.last[:occurred_at]).to eq(..Time.utc(2026, 11, 21))
+    end
+
+    it "ends a rule at a clear: older rows never outrank the rule created again, and a rule not created again is CLEARED" do
+      at = Time.utc(2026, 11, 20)
+      rows = [ # newest first, as reverse_chronological returns them
+        [ "standard_flags.flag.value_set", at, { "key" => "a", "store_revision" => 12, "after" => { "lock_version" => 1, "status" => "running" } } ],
+        [ "standard_flags.flag.cleared", at, { "key" => "a", "store_revision" => 11, "before" => { "lock_version" => 7 }, "after" => nil } ],
+        [ "standard_flags.flag.ramped", at, { "key" => "a", "store_revision" => 10, "after" => { "lock_version" => 7, "status" => "running" } } ],
+        [ "standard_flags.flag.cleared", at, { "key" => "b", "store_revision" => 9, "after" => nil } ],
+        [ "standard_flags.flag.started", at, { "key" => "b", "store_revision" => 8, "after" => { "lock_version" => 3 } } ],
+        [ "standard_flags.flag.started", at, { "key" => "b", "after" => { "lock_version" => 4 } } ]
+      ]
+      states = described_class.new(log.new(rows)).rule_states(at)
+      expect(states).to eq(a: { "lock_version" => 1, "status" => "running" }, b: described_class::CLEARED)
+    end
+
+    it "lists the clears after a time that deleted removed memberships, oldest first" do
+      t = Time.utc(2026, 11, 20)
+      rows = [ # newest first
+        [ "standard_flags.flag.cleared", t + 3, { "key" => "a", "removed_members" => 4 } ],
+        [ "standard_flags.flag.cleared", t + 2, { "key" => "b", "removed_members" => 0 } ],
+        [ "standard_flags.flag.cleared", t + 1, JSON.generate("key" => "a", "removed_members" => 2) ],
+        [ "standard_flags.flag.cleared", t, { "key" => "a", "removed_members" => 9 } ]
+      ]
+      fake = log.new(rows)
+      expect(described_class.new(fake).purged_by_clears(t)).to eq(a: [ [ t + 1, 2 ], [ t + 3, 4 ] ])
+      expect(fake.queries).to include({ event_type: "standard_flags.flag.cleared" }, { occurred_at: t.. })
     end
 
     it "lists a flag's recent entries without anything but labels, reasons and revisions" do

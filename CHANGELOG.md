@@ -27,6 +27,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An app with its own runtime store that declares plans should set
   `config.plan_store` to a store its processes share: by default its runs
   live in memory, per process.
+- `StandardFlags::Events.auditable` also gains
+  `standard_flags.flag.cleared`, and `StandardFlags::MCP.tools` gains
+  `clear_rule` (ClearRule, below).
+- **A custom runtime store** whose write transaction lacks `delete_rule`
+  (and `count_removed_members`) can't take ClearRule, which says so; add
+  them (and `Store#exposures_by_epoch`, for the ledger) to support it. The
+  gem's ActiveRecord and memory stores have all three.
+- `AuditTrail#rule_states` returns `AuditTrail::CLEARED` (the Symbol
+  `:cleared`) for a flag cleared by then and not created again, and reads
+  the audit log's `event_type` alongside its metadata.
+- **For a clear, `after` is nil.** A `config.validate_write` hook sees
+  `Change#after` and `Change#status` as nil for ClearRule
+  (`standard_flags.flag.cleared`), and the event payload's `after` and
+  `revision` are nil too. A hook or a `change.standard_flags` subscriber
+  that reads them unguarded raises on a clear (and a raising hook refuses
+  it).
+- **Revisions start again after a clear.** The next write creates a new
+  rule from revision 0, so an `expected_revision` read before a clear can
+  match the new rule. Read the flag again after a clear.
 
 ### Added
 
@@ -161,6 +180,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`config.plan_store`**, for a store other than the default: the
   ActiveRecord one when runtime rules live in the ActiveRecord store, else
   a `Plans::MemoryStore` per runtime store.
+- **`Operations::ClearRule`** deletes a flag's stored rule, so the flag
+  serves from code again: until now a rule could be paused or stopped but
+  never removed, so "no runtime rule" couldn't be restored once one had
+  been written.
+  - It takes the rule row's lock, as every rule write does. It refuses a
+    flag with no stored rule; a flag a running or halted plan targets
+    (`:plan_active`); a rule with exposures in any epoch (stop it instead,
+    or purge them once stopped); a rule with live members (expired ones
+    included); and a rule with removed members, unless
+    `purge_membership_history: true` deletes that history in the same
+    write (counts audited; a Restore to before the clear then can't put
+    those members back).
+  - Audited as `standard_flags.flag.cleared`: the whole rule in `before`,
+    weight history included, `after: nil`, `cleared_revision` and
+    `removed_members`.
+  - `dry_run: true` makes every check under the same lock and changes
+    nothing.
+  - MCP tool `clear_rule`, which requires `expected_revision` and takes
+    `dry_run` and `purge_membership_history`, and the rake task
+    `flags:clear KEY= REASON= [EXPECTED_REVISION=] [DRY_RUN=1]
+    [PURGE_MEMBERSHIP_HISTORY=1]`.
+  - It also clears the leftover rule of a key the registry tombstones or
+    no longer declares (the orphans `flags:stale` reports), which every
+    other operation still refuses (`Base.tombstone_ok` /
+    `Base.undeclared_ok`).
+- **Restore understands a cleared rule.** A clear ends a rule's audit
+  history, so rows from before it never outrank a rule created again
+  (whose revisions start from 0). Restoring to a time after the clear
+  clears a rule created since (through ClearRule); restoring to a time
+  before it creates the rule again from that time's state, with its salt,
+  in exposure epoch 1 (without its weight history, which describes purged
+  exposures). A dry run checks a planned clear with ClearRule's own dry run
+  and notes "would be refused: …"; an entry notes a later clear that
+  deleted removed memberships (members at T can't come back).
+- **Restore puts a rule's description back** (on a store with the
+  experiment columns); it was left as it was before.
+
+### Fixed
+
+- **`count_exposures` no longer quotes the driver's message** in its
+  `StoreError` (ActiveRecord store). The exposure readouts and sample ratio
+  checks read through it, and a database error's text can name tables,
+  bound values or connection details; the error now carries only its class,
+  as the store's other reads do. (ClearRule's new `exposures_by_epoch` read
+  does the same.)
 
 ## [0.6.0] - 2026-12-07
 

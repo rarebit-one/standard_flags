@@ -36,6 +36,18 @@ module StandardFlags
     # (:partial_failure) whose value still lists what was applied and what
     # wasn't.
     #
+    # A flag cleared (ClearRule) by T and not created again has "no stored
+    # rule" as its state at T: a rule created since is cleared again
+    # (through ClearRule, so one with members or exposures is refused,
+    # :failed; a plan's target is skipped first, as below). Rows from before a clear never drive a later state
+    # (AuditTrail#rule_states). A dry run checks a planned clear with
+    # ClearRule's own dry run, noting "would be refused: ...". A T before
+    # the clear creates the rule again from that time's audited state, with
+    # its salt, hash version and description, in exposure epoch 1 and with
+    # no weight history (a note says the epoch differs). A clear after T
+    # that deleted removed memberships is noted: members at T can't be read
+    # back.
+    #
     # Skipped, with a note: ENV-pinned flags, flags whose static rule takes
     # precedence, flags a running or halted rollout plan targets,
     # undeclared or tombstoned keys,
@@ -49,6 +61,7 @@ module StandardFlags
     class Restore
       ACTOR = Actor.system("restore")
       NO_HISTORY = "no audit history at T; left unchanged".freeze
+      CLEARED_THEN = "no stored rule then (cleared), and none now".freeze
 
       # One target's planned write: change summaries, the rule columns to
       # set, and member groups to remove and add (unit keys stay in here).
@@ -107,6 +120,8 @@ module StandardFlags
       def call
         check!
         states = trail.rule_states(@at)
+        # A `trail:` written before ClearRule may not answer it.
+        @purged = trail.respond_to?(:purged_by_clears) ? trail.purged_by_clears(@at) : {}
         loaded = Runtime.store.load
         entries = targets(states, loaded).map { |target| entry(target, states, loaded) }
         report(entries)
@@ -164,11 +179,39 @@ module StandardFlags
         return Entry.new(target: target.to_s, status: "skipped", changes: [], notes: [ skip ], error: nil) if skip
 
         rule = loaded.rules.find { |r| r.key == target }
+        return cleared_entry(target, rule) if states[target] == AuditTrail::CLEARED
+
         past = plain(states[target])
-        notes = []
+        notes = purged_notes(target)
         plan = rule_plan(target, past, rule, notes) + member_plan({ rule: target }, notes)
         bucketing = { salt: past["salt"], hash_version: past["hash_version"] } unless rule
         run(target, plan, notes, revision: rule&.lock_version, bucketing: bucketing)
+      end
+
+      # The flag's audited state at T is "no stored rule" (ClearRule). With
+      # none now there is nothing to do; a rule created since is cleared
+      # again through ClearRule, at the revision it was planned at, which
+      # refuses one with members or exposures (a plan's target never gets
+      # here: skip_reason skips it).
+      def cleared_entry(target, rule)
+        name = target.to_s
+        return Entry.new(target: name, status: "unchanged", changes: [], notes: [ CLEARED_THEN ], error: nil) unless rule
+
+        changes = [ "clear the stored rule (revision #{rule.lock_version}); there was none then" ]
+        clear = ->(**args) { ClearRule.call(target, actor: @actor, reason: restore_reason, expected_revision: rule.lock_version, registry: registry, **args) }
+        return outcome(name, changes, [], clear.call) if @apply
+
+        check = clear.call(dry_run: true)
+        notes = check.success? ? [] : [ "would be refused: #{check.code}: #{check.errors.join('; ')}" ]
+        Entry.new(target: name, status: "planned", changes: changes, notes: notes, error: nil)
+      end
+
+      # A clear after T that deleted removed memberships took the history
+      # members at T are read from.
+      def purged_notes(key)
+        Array(@purged[key]).map do |occurred_at, count|
+          "the clear at #{occurred_at.utc.iso8601} deleted #{count} removed membership(s); members at T can't be restored"
+        end
       end
 
       def cohort_entry(target, loaded)
@@ -211,7 +254,8 @@ module StandardFlags
           notes << "exposure epoch differs (a fresh restart) and can't change; kept"
         end
         status_plan(past, current, notes) + conditions_plan(past, current) + ramp_plan(past, current, notes) +
-          variants_plan(key, rule, past, current, notes) + value_plan(past, current) + cohorts_plan(past, current)
+          variants_plan(key, rule, past, current, notes) + value_plan(past, current) + cohorts_plan(past, current) +
+          description_plan(past, current, notes)
       end
 
       def status_plan(past, current, notes)
@@ -276,6 +320,24 @@ module StandardFlags
                fallthrough_value: past["fallthrough_value"])
       end
 
+      # Rows written before descriptions were audited have no key, and leave
+      # it as it is.
+      def description_plan(past, current, notes)
+        return Plan.empty unless past.key?("description") && past["description"] != current["description"]
+
+        unless Runtime.store.experiment_columns?
+          notes << "description differs, and the store keeps none; kept"
+          return Plan.empty
+        end
+        change("description #{quoted(current['description'])} → #{quoted(past['description'])}", description: past["description"])
+      end
+
+      def quoted(text)
+        return "-" if text.nil?
+
+        (text.length > 40 ? "#{text[0, 39]}…" : text).inspect
+      end
+
       # The attachments exactly as they were, order included.
       def cohorts_plan(past, current)
         return Plan.empty if past["cohorts"] == current["cohorts"]
@@ -330,12 +392,19 @@ module StandardFlags
 
         args = { attributes: plan.attributes, remove: plan.remove, add: plan.add, restored_to: @at.utc.iso8601 }
         args[:bucketing] = bucketing if bucketing
-        result = RestoreTarget.call(target, actor: @actor, reason: "restore to #{@at.utc.iso8601}: #{@reason}",
-                                            expected_revision: revision, registry: registry, **args)
-        return Entry.new(target: name, status: "applied", changes: plan.changes, notes: notes, error: nil) if result.success?
+        result = RestoreTarget.call(target, actor: @actor, reason: restore_reason, expected_revision: revision, registry: registry, **args)
+        outcome(name, plan.changes, notes, result)
+      end
 
-        Entry.new(target: name, status: "failed", changes: [], notes: notes + [ "nothing was changed; not applied: #{plan.changes.join('; ')}" ],
+      def outcome(name, changes, notes, result)
+        return Entry.new(target: name, status: "applied", changes: changes, notes: notes, error: nil) if result.success?
+
+        Entry.new(target: name, status: "failed", changes: [], notes: notes + [ "nothing was changed; not applied: #{changes.join('; ')}" ],
                   error: "#{result.code}: #{result.errors.join('; ')}")
+      end
+
+      def restore_reason
+        "restore to #{@at.utc.iso8601}: #{@reason}"
       end
 
       def report(entries)

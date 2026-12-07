@@ -10,7 +10,7 @@ module StandardFlags
     # 2. Authorise through `config.authorize.call(actor, scope, key)`
     #    (:unauthorized).
     # 3. Refuse unknown (:unknown_flag) and tombstoned (:tombstoned_flag)
-    #    keys, flags whose static rule takes precedence (:static_rule; Pause,
+    #    keys (ClearRule may delete their leftover rules), flags whose static rule takes precedence (:static_rule; Pause,
     #    Stop and RemoveMembers still go through, to clear it down), and
     #    flags an ENV pin decides (:pinned_by_env; the error names the
     #    variable, never its value).
@@ -69,6 +69,21 @@ module StandardFlags
         def shadowed_ok(value = nil)
           @shadowed_ok = value unless value.nil?
           @shadowed_ok || false
+        end
+
+        # Whether the operation may act on a key the registry tombstones
+        # (`tombstone_ok`) or doesn't declare (`undeclared_ok`), whose stored
+        # rule nothing reads: only one that deletes the rule (ClearRule),
+        # which can't wake dead code. Such a key has no definition, so no
+        # ENV pin or static rule applies.
+        def tombstone_ok(value = nil)
+          @tombstone_ok = value unless value.nil?
+          @tombstone_ok || false
+        end
+
+        def undeclared_ok(value = nil)
+          @undeclared_ok = value unless value.nil?
+          @undeclared_ok || false
         end
 
         # The operation's name in errors and reports: "ramp", "add_members".
@@ -184,10 +199,14 @@ module StandardFlags
       def check_target!
         return check_cohort_key! if @cohort_key
 
-        if registry.tombstoned?(@key)
+        tombstoned = registry.tombstoned?(@key)
+        @definition = tombstoned ? nil : registry[@key]
+        return if tombstoned && self.class.tombstone_ok
+        return if @definition.nil? && !tombstoned && self.class.undeclared_ok
+
+        if tombstoned
           raise Failure.new(:tombstoned_flag, "flag :#{@key} was removed on #{registry.tombstones[@key].removed.iso8601}")
         end
-        @definition = registry[@key]
         raise Failure.new(:unknown_flag, "unknown flag :#{@key}") unless @definition
         if registry.static_rule(@key)&.over? && !self.class.shadowed_ok
           raise Failure.new(:static_rule, "flag :#{@key} has a static rule in code (precedence :over), so a stored rule " \

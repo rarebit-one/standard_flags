@@ -28,7 +28,8 @@ module StandardFlags
       include MemberKeys
 
       STATUSES = %w[draft paused running stopped].freeze
-      ATTRIBUTES = %i[status stop_value conditions percentage_bps rollout_value variant_weights fallthrough_value cohorts].freeze
+      ATTRIBUTES = %i[status stop_value conditions percentage_bps rollout_value variant_weights fallthrough_value cohorts
+                      description].freeze
 
       arguments optional: %i[attributes remove add bucketing restored_to]
 
@@ -114,6 +115,7 @@ module StandardFlags
         when :percentage_bps then value.nil? ? nil : validate.bps!(value)
         when :variant_weights then value.nil? || value.empty? ? {} : validate.weights!(definition, value)
         when :cohorts then attachments!(value)
+        when :description then description!(value)
         else value.nil? ? nil : validate.value!(definition, value, name.to_s)
         end
       end
@@ -124,6 +126,16 @@ module StandardFlags
         raise Failure.new(:invalid, ":#{@key} is stopped; operations can't un-stop a rule") if @rule.stopped? && status != "stopped"
 
         status
+      end
+
+      # As SetDescription stores it; Restore plans it only on a store that
+      # keeps descriptions.
+      def description!(description)
+        return nil if description.nil?
+        raise Failure.new(:invalid, "description must be a String or nil") unless description.is_a?(String)
+        raise Failure.new(:invalid, "description is longer than #{SetDescription::MAX} characters") if description.length > SetDescription::MAX
+
+        description
       end
 
       def conditions!(conditions)

@@ -305,7 +305,7 @@ require "standard_flags/mcp/plans"
 
 module StandardFlags
   module MCP
-    TOOLS = [ ListFlags, GetFlag, StartFlag, PauseFlag, StopFlag, RampFlag, SetFlagValue,
+    TOOLS = [ ListFlags, GetFlag, StartFlag, PauseFlag, StopFlag, RampFlag, SetFlagValue, ClearRule,
               ListMembers, AddMembers, RemoveMembers, ListCohorts, GetCohort,
               ExperimentStatus, ExperimentSrm, SetWeights, Restart,
               ListPlans, StartPlan, AdvancePlan, HaltPlan, ResumePlan, CancelPlan ].freeze

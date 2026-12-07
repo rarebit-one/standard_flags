@@ -29,7 +29,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
   describe "the tools" do
     it "are plain objects with a name, a description, a JSON Schema and call(arguments, actor:)" do
       tools = described_class.tools
-      expect(tools.map(&:name)).to eq(%w[list_flags get_flag start_flag pause_flag stop_flag ramp_flag set_flag_value
+      expect(tools.map(&:name)).to eq(%w[list_flags get_flag start_flag pause_flag stop_flag ramp_flag set_flag_value clear_rule
                                          list_members add_members remove_members list_cohorts get_cohort
                                          experiment_status experiment_srm set_weights restart
                                          list_plans start_plan advance_plan halt_plan resume_plan cancel_plan])
@@ -41,7 +41,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
     end
 
     it "every write needs a reason, and takes expected_revision" do
-      %w[start_flag pause_flag stop_flag ramp_flag set_flag_value add_members remove_members set_weights restart
+      %w[start_flag pause_flag stop_flag ramp_flag set_flag_value clear_rule add_members remove_members set_weights restart
          advance_plan halt_plan resume_plan cancel_plan].each do |name|
         schema = described_class.tool(name).input_schema
         expect(schema["required"]).to include("reason")
@@ -58,7 +58,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
           tool.call(args, actor: actor)
         end
       end
-      expect(registry.size).to eq(22)
+      expect(registry.size).to eq(23)
       expect(registry["get_flag"][:handler].call({ "key" => "new_checkout" }, user)).to include("key" => "new_checkout")
     end
 
@@ -288,6 +288,45 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
       expect(codes).to eq(%w[unauthorized invalid invalid])
       StandardFlags.config.env_source = { "STANDARD_FLAGS_NEW_CHECKOUT" => "on" }
       expect(error_code(call("pause_flag", { "key" => "new_checkout", "reason" => "x" }))).to eq("pinned_by_env")
+    end
+  end
+
+  describe "clear_rule" do
+    before { call("set_flag_value", { "key" => "global_banner", "value" => "on", "reason" => "test" }) }
+
+    it "needs expected_revision, and dry_run shows the rule without changing it" do
+      expect(call("clear_rule", { "key" => "global_banner", "reason" => "leftover" })["error"])
+        .to eq("code" => "invalid_arguments", "message" => "missing argument(s): expected_revision")
+      dry = call("clear_rule", { "key" => "global_banner", "reason" => "leftover", "expected_revision" => 1, "dry_run" => true })
+      expect(dry).to include("key" => "global_banner", "dry_run" => true, "revision" => 1, "removed_members" => 0,
+                             "cleared" => include("status" => "running", "fallthrough_value" => "on", "weight_history" => []))
+      expect(dry["rule"]).to eq(dry["cleared"])
+      expect(store.rule(:global_banner)).not_to be_nil
+    end
+
+    it "deletes the rule, returning what was cleared, and refuses a stale revision" do
+      expect(error_code(call("clear_rule", { "key" => "global_banner", "reason" => "x", "expected_revision" => 0 }))).to eq("stale_revision")
+      result = call("clear_rule", { "key" => "global_banner", "reason" => "leftover", "expected_revision" => 1 })
+      expect(result).to include("key" => "global_banner", "rule" => nil, "revision" => nil, "cleared_revision" => 1,
+                                "removed_members" => 0, "cleared" => include("fallthrough_value" => "on"))
+      expect(store.rule(:global_banner)).to be_nil
+      expect(error_code(call("clear_rule", { "key" => "global_banner", "reason" => "again", "expected_revision" => 1 }))).to eq("invalid")
+    end
+
+    it "deletes removed membership history only when asked, never echoing a key" do
+      call("add_members", { "key" => "new_checkout", "keys" => [ "acct-7731" ], "reason" => "pilot" })
+      call("remove_members", { "key" => "new_checkout", "keys" => [ "acct-7731" ], "reason" => "done" })
+      revision = store.rule(:new_checkout).lock_version
+      args = { "key" => "new_checkout", "reason" => "leftover", "expected_revision" => revision }
+      expect(call("clear_rule", args)["error"]["message"]).to include("purge_membership_history: true")
+      result = call("clear_rule", args.merge("purge_membership_history" => true))
+      expect(result).to include("removed_members" => 1)
+      expect_no_unit_keys(result)
+    end
+
+    it "is refused to a reader" do
+      expect(error_code(call("clear_rule", { "key" => "global_banner", "reason" => "x", "expected_revision" => 1 }, actor: reader)))
+        .to eq("unauthorized")
     end
   end
 

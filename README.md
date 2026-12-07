@@ -1014,6 +1014,71 @@ leaves a draft a draft, so changes can be staged and started together.
 | `RemoveMembers(keys:, unit:)` | `flags:write` | Removes them (soft delete, see retention below). |
 | `CreateCohort(unit:, name:, description:)` / `ArchiveCohort` | `flags:write` | Named member lists of one unit. Archiving needs the cohort detached everywhere. |
 | `AttachCohort(cohort:, value:)` / `DetachCohort(cohort:)` | `flags:write` | Attach a cohort to a flag, serving `value:` to its members. |
+| `ClearRule(dry_run:, purge_membership_history:)` | `flags:write` | Deletes the flag's stored rule, so it serves from code again. Refused while a plan, exposures or members depend on it: see [Clearing a rule](#clearing-a-rule). |
+
+### Clearing a rule
+
+`Pause` and `Stop` keep a stored rule: a paused one still holds its
+settings, a stopped one serves its stop value. `ClearRule` deletes the rule
+row, so the flag serves from code again (its [static rule](#rules-in-code),
+else its default) and serves as if no rule were stored. Completed plan
+runs and the audit history stay. Use it for a rule left behind by a test,
+say:
+
+```ruby
+StandardFlags::Operations::ClearRule.call(:new_checkout, actor: current_user, reason: "left over from a test",
+                                                         expected_revision: 4)
+StandardFlags::Operations::ClearRule.call(:new_checkout, actor: current_user, reason: "check first", dry_run: true)
+```
+
+It takes the rule row's lock, as every rule write does, and in the same
+write refuses:
+
+- **a flag with no stored rule** (`:invalid`), and ENV-pinned flags and
+  stale revisions, as every operation does. A stored rule that a static
+  rule with precedence `:over` shadows can be cleared, and so can the
+  leftover rule of a key the registry tombstones or no longer declares
+  (the orphans `flags:stale` reports, which no other operation may touch).
+  Authorisation still asks about the key.
+- **a flag a running or halted rollout plan targets** (`:plan_active`).
+  Cancel the plan first.
+- **exposures in the ledger, in any epoch** (`:invalid`). They are an
+  experiment's readout, and a rule created again would hash those units
+  afresh. Stop it instead; once it is stopped, an exposure purge
+  (`config.exposure_retention`, `flags:exposures:purge`) can delete them,
+  and then it can be cleared.
+- **live members, expired ones included** (`:invalid`). Remove them with
+  `RemoveMembers` first.
+- **removed members** (`:invalid`): the history [Restore](#restore) reads
+  memberships back from, kept for `config.membership_retention` and then
+  deleted by `flags:purge`. Pass `purge_membership_history: true` to delete
+  those rows in the same write instead. The audit row records how many
+  were deleted (never a unit key), and a Restore to a time before the clear
+  can't put those members back.
+
+The `standard_flags.flag.cleared` row keeps the whole rule in `before` (its
+audit state and its weight history) with `after: nil`, `cleared_revision`
+(its last revision) and `removed_members`. The Result's value has `rule:
+nil`, `revision: nil` and the cleared rule as `cleared`. The next write to
+the flag creates a new rule from revision 0, with a new salt unless the flag
+declares `bucketing:` or a static rule.
+
+**Revisions start again after a clear.** A revision read before a clear can
+match a rule created since, and pass `expected_revision` against it. Read
+the flag again (`get_flag`, `flags:show`) after a clear before writing to
+it.
+
+`dry_run: true` takes the same lock and makes every check, then changes
+nothing: no delete, no revision bump, no audit row, and
+`config.validate_write` is not asked. It returns `dry_run: true`, the rule
+it would clear as `cleared` (the key a real clear returns it under) and as
+`rule` (the rule as it stands, since nothing changed), its `revision` and
+`removed_members`. From a console: `bin/rails flags:clear KEY= REASON=
+[EXPECTED_REVISION=] [DRY_RUN=1] [PURGE_MEMBERSHIP_HISTORY=1]`.
+
+A rule [Restore](#restore) creates again from before a clear has no weight
+history: the history describes exposures, and those were purged before the
+clear.
 
 A target is a flag key, or a cohort as `"cohort:staff"` (or
 `StandardFlags::Operations.cohort(:staff)`). Values are Ruby values or their
@@ -1149,6 +1214,7 @@ state before and after, without members, and publishes one event:
 | `standard_flags.flag.started` / `.paused` / `.stopped` | Start, Pause, Stop |
 | `standard_flags.flag.ramped` / `.variants_set` / `.value_set` / `.conditions_set` | Ramp, SetVariants, SetValue, SetConditions |
 | `standard_flags.flag.weights_set` / `.restarted` / `.described` / `.imported` | SetWeights, Restart (with `fresh` and `epoch`), SetDescription, ImportExperiment (with the weight history) |
+| `standard_flags.flag.cleared` | ClearRule: the whole rule in `before` (with its weight history), `after: nil`, `cleared_revision`, `removed_members` (a count) |
 | `standard_flags.flag.exposures_imported` | `flags:import_exposures APPLY=1`: source, epoch, cutoff, totals, both digests, `verified` (no unit key, no count per value) |
 | `standard_flags.flag.members_added` / `.members_removed` | AddMembers, RemoveMembers on a rule |
 | `standard_flags.cohort.created` / `.archived` / `.attached` / `.detached` | the cohort operations |
@@ -1233,6 +1299,7 @@ bin/rails flags:ramp KEY=new_checkout BPS=500 REASON="5% canary"
 bin/rails flags:start KEY=new_checkout REASON="go"
 bin/rails flags:pause KEY=new_checkout REASON="error spike"
 bin/rails flags:stop KEY=new_checkout SERVE=on REASON="winner"
+bin/rails flags:clear KEY=new_checkout [EXPECTED_REVISION=4] [DRY_RUN=1] [PURGE_MEMBERSHIP_HISTORY=1] REASON="left over"
 bin/rails flags:members:add KEY=new_checkout KEYS=42,43 VALUE=on [EXPIRES_AT=2026-12-01T00:00:00Z] REASON="pilot"
 bin/rails flags:members:remove KEY=cohort:staff KEYS=42 REASON="left"
 bin/rails flags:purge REASON="weekly"
@@ -1319,6 +1386,21 @@ restore.call(at: Time.utc(2026, 11, 20, 9), keys: %w[new_checkout cohort:staff],
   overwritten. Targets are independent: when some fail the Result is a
   failure (`:partial_failure`) whose `value` still lists what was applied,
   what failed and why.
+- **A cleared rule.** A `standard_flags.flag.cleared` row ends a rule's
+  history: a rule created again afterwards starts from revision 0, so rows
+  from before the clear never outrank it. A flag cleared by T and not
+  created again had no stored rule then: a rule created since is cleared
+  again, through `ClearRule` (so one with members or exposures fails that
+  target, and a plan's target is skipped first; a dry run checks it first and notes "would be
+  refused: …"). A T before the clear creates the rule again from that
+  time's state, with its salt and hash version (so units bucket as they
+  did) and its description, in exposure epoch 1 and with no weight history
+  (a note says the epoch differs). When a clear after T deleted removed
+  memberships (`purge_membership_history: true`), the entry notes it:
+  members at T can't be restored. Tombstoned and undeclared keys are
+  skipped, as before, even though ClearRule may clear them.
+- **Descriptions** are put back as they were at T, on a store that keeps
+  them (the experiment columns); otherwise a note says it differs.
 - **Skipped**, with a note: ENV-pinned flags, flags whose
   [static rule](#rules-in-code) has precedence `:over`, flags a running or
   halted [rollout plan](#restarting-a-plans-target) targets, undeclared or
@@ -1789,6 +1871,7 @@ end
 | `list_flags` | `flags:read` (per flag) | Every flag the actor may read: kind, owner, values, value with no unit, source, ENV pin, rule summary. |
 | `get_flag` | `flags:read`; with `unit_key`, `flags:write` and `reason` | One flag: value, reason, `rule_id` and source (`env_pin`, `runtime_rule`, `guard`, `code_default`, `error`, `test_override`), the ENV pin and the stored rule in full. With `unit_key` (normalised through the unit's `key:`, masked in the answer) it evaluates for that unit, which is a reveal (below). |
 | `start_flag`, `pause_flag`, `stop_flag`, `ramp_flag`, `set_flag_value` | as the operation | Run Start, Pause, Stop, Ramp and SetValue. `set_flag_value` returns `started: true` when it started a draft, and `warnings` when the rule is paused. |
+| `clear_rule` | `flags:write` | Run [ClearRule](#clearing-a-rule), also for a tombstoned or undeclared key's leftover rule. `expected_revision` is required here (revisions start again after a clear, so read the flag again afterwards); `dry_run: true` checks and returns the rule it would clear, changing nothing; `purge_membership_history: true` also deletes the rule's removed memberships. |
 | `list_members` | `flags:read` | One page (`offset`, `limit` up to 200) of a flag's (`key`) or a cohort's (`cohort`) members. |
 | `add_members`, `remove_members` | `flags:write` | Run AddMembers and RemoveMembers on a flag or a cohort. |
 | `list_cohorts`, `get_cohort` | `flags:read` (per cohort) | Cohorts with their unit, member count, archived state and the flags they're attached to. |
