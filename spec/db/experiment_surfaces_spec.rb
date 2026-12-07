@@ -16,6 +16,12 @@ RSpec.describe "experiment surfaces on Postgres", :db, registry: OperationHelper
     StandardFlags.variant(:home_hero, for: for_account(id))
   end
 
+  # Seeds the rule with a fixed salt, so the sample ratio check below hashes
+  # the same units every run (a random salt fails it about 0.1% of runs).
+  def fixed_salt!
+    models::Rule.create!(key: "home_hero", salt: "home-hero-fixed", hash_version: 2, status: "draft")
+  end
+
   def start_split
     op!(ops::SetVariants, :home_hero, weights: { "control" => 5_000, "savings" => 5_000 })
     op!(ops::Start, :home_hero)
@@ -43,6 +49,7 @@ RSpec.describe "experiment surfaces on Postgres", :db, registry: OperationHelper
   end
 
   it "counts exposures in a window and checks the sample ratio" do
+    fixed_salt!
     start_split
     (1..300).each { |id| ask(id) }
     expect(StandardFlags::Exposures.counts(:home_hero, since: Time.now.utc + 60)).to eq({})

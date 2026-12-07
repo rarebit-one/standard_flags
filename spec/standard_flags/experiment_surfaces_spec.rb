@@ -10,6 +10,15 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
     StandardFlags.config.runtime_store = store
   end
 
+  # A rule created by an operation gets a random salt, so an example that
+  # hashes units and then asserts a sample ratio status would fail now and
+  # then (about 0.1% of runs at the 0.001 alarm). Those examples seed the
+  # rule with a fixed salt, chosen so each of their checks passes
+  # comfortably (every p > 0.25).
+  def fixed_salt!
+    store.put_rule(:home_hero, salt: "home-hero-fixed")
+  end
+
   def start_split(split = weights)
     op!(ops::SetVariants, :home_hero, weights: split)
     op!(ops::Start, :home_hero)
@@ -313,6 +322,7 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
 
     it "tests each period of the epoch's weight history against its weights" do
       allow(StandardFlags::Exposures).to receive(:settle).and_return(0) # see "waits out the settle window"
+      fixed_salt!
       start_split({ "control" => 5_000, "savings" => 5_000 })
       (1..400).each { |id| ask(id) }
       op!(ops::SetWeights, :home_hero, weights: { "control" => 2_000, "savings" => 8_000 })
@@ -390,7 +400,8 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
     it "doesn't test a sticky: false flag's periods once its weights change, since returning units move between them" do
       define_flags do
         instance_eval(&OperationHelpers::REGISTRY)
-        experiment :loose_copy, owner: "growth", variants: %w[control long], unit: :account, sticky: false
+        experiment :loose_copy, owner: "growth", variants: %w[control long], unit: :account, sticky: false,
+                                bucketing: { version: 2, salt: "srm-spec-loose-copy" } # see fixed_salt!
       end
       op!(ops::SetVariants, :loose_copy, weights: { "control" => 5_000, "long" => 5_000 })
       op!(ops::Start, :loose_copy)
@@ -480,6 +491,7 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
 
   describe "MCP tools" do
     before do
+      fixed_salt!
       start_split({ "control" => 5_000, "savings" => 5_000 })
       op!(ops::SetDescription, :home_hero, description: "Hero copy")
       (1..300).each { |id| ask(id) }
