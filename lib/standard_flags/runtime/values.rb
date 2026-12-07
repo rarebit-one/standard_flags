@@ -121,13 +121,25 @@ module StandardFlags
       # The epoch's weight history: `[{ "since" => ISO 8601, "weights" =>
       # { variant => bps } }, ...]`, oldest first. Each entry is when that
       # split started serving (SetVariants, SetWeights, Restart and Restore
-      # append one when the weights or the epoch change). Empty for a rule
-      # whose weights predate the history.
+      # append one when the weights or the epoch change). An entry with no
+      # `since` holds weights set before the history was kept: what served
+      # them, and since when, is unknown. Empty for a rule whose weights all
+      # predate the history.
       def weight_periods(epoch = exposure_epoch)
-        shaped(weight_history, Array, "weight_history").select { |entry| entry.is_a?(Hash) && entry["epoch"] == epoch }
+        history_entries(epoch).select { |entry| entry.key?("weights") }
+      end
+
+      # Whether a purge deleted exposures of the epoch (the purge leaves a
+      # mark in the weight history).
+      def purged?(epoch = exposure_epoch)
+        history_entries(epoch).any? { |entry| entry.key?("purged_before") }
       end
 
       private
+
+      def history_entries(epoch)
+        shaped(weight_history, Array, "weight_history").select { |entry| entry.is_a?(Hash) && entry["epoch"] == epoch }
+      end
 
       def condition(name)
         shaped(conditions, Hash, "conditions")[name]

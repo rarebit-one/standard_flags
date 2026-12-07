@@ -15,7 +15,10 @@ module StandardFlags
 
     # * status   — :ok, :mismatch, or :thin (too few exposures to test).
     #              A split with one weighted variant has nothing to test:
-    #              :ok, unless another variant was exposed.
+    #              :ok, unless another variant was exposed. Readouts (see
+    #              Exposures.srm) also report periods they won't test:
+    #              :unknown_weights (what served them isn't known) and
+    #              :untestable (a sticky: false flag whose weights changed).
     # * total    — exposures counted.
     # * chi2, df, p — the test; nil when it didn't run (thin, a single
     #              weighted variant, or a variant weighted 0 exposed, which
@@ -44,6 +47,11 @@ module StandardFlags
       chi2 = expected.sum { |value, count| ((counts.fetch(value, 0) - count)**2) / count }
       p = Gamma.upper(df / 2.0, chi2 / 2.0)
       Result.new(status: p < ALARM ? :mismatch : :ok, total: total, chi2: chi2, df: df, p: p, expected: expected)
+    end
+
+    # A Result for counts that weren't tested, with `status` saying why.
+    def untested(counts, status)
+      Result.new(status: status, total: counts.values.sum, chi2: nil, df: nil, p: nil, expected: {})
     end
 
     # The regularised upper incomplete gamma function Q(a, x), which gives

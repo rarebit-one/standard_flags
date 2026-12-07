@@ -301,14 +301,16 @@ bin/rails g standard_flags:install --runtime   # new installs: also writes the m
 bin/rails db:migrate
 ```
 
-The generator writes four migrations: the runtime-rule tables,
+The generator writes five migrations: the runtime-rule tables,
 `standard_flags_compat_stats` for [compatibility windows](#compatibility-windows),
 `standard_flags_exposures` (plus two columns on the rules table) for
-[experiments and exposures](#experiments-and-exposures), and two more rule
-columns (`description`, `weight_history`) for
+[experiments and exposures](#experiments-and-exposures), the ledger's
+`first_exposed_at` (when each unit was first seen, never moved by a change of
+value; added concurrently, with its index), and two more rule columns
+(`description`, `weight_history`) for
 [experiment surfaces](#changing-and-reading-an-experiment).
 Each is skipped when its migration file already exists, or when its table
-(or, for the last, its column) already exists in the database (an app that squashed or deleted the first
+(or, for the last two, its column) already exists in the database (an app that squashed or deleted the first
 migration), so running it again after upgrading the gem adds only the new,
 additive one. `--no-check-tables` skips the database check.
 
@@ -343,7 +345,7 @@ All four are new, so every index and constraint is created inside
 | `standard_flags_rules` | One row per flag: `status` (draft, running, paused, stopped), `hash_version` and `salt`, `percentage_bps` (0–10,000), `rollout_value`, `variant_weights`, `fallthrough_value`, `stop_value`, `conditions` (platforms, version ranges, segments), attached `cohorts`, `member_count`. |
 | `standard_flags_cohorts` | Named, reusable member lists of one unit, such as staff accounts. |
 | `standard_flags_memberships` | A unit key in exactly one rule or cohort, with the value it serves and an optional `expires_at`. Removed rows keep `removed_at`. |
-| `standard_flags_exposures` | From the third migration: one row per unit a running rule's split exposed, per epoch (`rule_id`, `epoch`, `unit`, `unit_key`, `value`, `exposed_at`; unique on rule, epoch and unit key). The rules table gains `exposure_epoch` (default 1) and `exposure_counts` (`{ "epoch" => { value => units } }`), and from the fourth migration `description` and `weight_history`. |
+| `standard_flags_exposures` | From the third migration: one row per unit a running rule's split exposed, per epoch (`rule_id`, `epoch`, `unit`, `unit_key`, `value`, `exposed_at`; unique on rule, epoch and unit key), and from the fourth `first_exposed_at` (written once with the row). The rules table gains `exposure_epoch` (default 1) and `exposure_counts` (`{ "epoch" => { value => units } }`), and from the fifth migration `description` and `weight_history`. |
 | `standard_flags_state` | One row; `revision` moves on every change, to the next value of its own sequence, so a number taken by a write that rolled back is never reused. A database built from `schema.rb` or `structure.sql` has the table but not the row (the migration inserts it); the first change creates it, until then every revision check reloads the rules, and the health check warns. |
 
 Stored values are strings: `on`/`off` for on/off kinds, a mode value, or a
@@ -726,19 +728,25 @@ change at runtime, each through an audited operation:
 
 | Operation | Scope | Does |
 |-----------|-------|------|
-| `SetVariants(weights:)` | `flags:ramp` | The first split (or any change for a mode). |
-| `SetWeights(weights:)` | `flags:ramp` | Changes an experiment's split, keeping its variant set: the weights name exactly the variants the split has (a weight may be 0). Exposed units keep their variant; the new weights apply to units not yet exposed. |
+| `SetVariants(weights:)` | `flags:ramp` | The first split (or any change for a mode). Refused for an experiment whose current epoch has exposures: its variant set is fixed. |
+| `SetWeights(weights:)` | `flags:ramp` | Changes an experiment's split, keeping its variant set: the weights name exactly the variants the split has (a weight may be 0). Exposed units keep their variant; the new weights apply to units not yet exposed. On a `sticky: false` experiment returning units are hashed again, so the Result warns and the epoch's sample ratio can't be tested after the change. |
 | `Stop(serve:)`, `Pause`, `Start` | as usual | Keep the exposure epoch, so a rule started again serves every exposed unit its variant. |
-| `Restart(fresh: false)` | `flags:write` | Paused or stopped → running. Without `fresh` it keeps the epoch (it is `Start`, and can un-stop an experiment). `fresh: true` starts a new epoch with a new salt: earlier exposures stop counting and every unit is hashed afresh (a declared `bucketing:` salt is replaced too). The audit row carries `fresh` and the epoch. |
-| `SetDescription(description:)` | `flags:write` | What the experiment tests (2,000 characters; `nil` clears). Needs the fourth migration. |
+| `Restart(fresh: false, weights: nil)` | `flags:write` | Paused or stopped → running. Without `fresh` it keeps the epoch (it is `Start`, and can un-stop an experiment). `fresh: true` starts a new epoch with a new salt: earlier exposures stop counting and every unit is hashed afresh; `weights:` (fresh only) gives the new epoch a new split, any of the flag's variants. The audit row carries `fresh` and the epoch. Refused: `fresh: true` for a flag that declares `bucketing:` (its salt is in code; remove the declaration in a pull request to re-roll), or on a store without the exposures migration; and a restart in the same epoch after a purge deleted units exposed under weights that have since changed (they would come back on another variant; restart fresh). |
+| `SetDescription(description:)` | `flags:write` | What the experiment tests (2,000 characters; `nil` clears). Needs the experiment columns migration. |
 
 Every change of weights (SetVariants, SetWeights, Restore) or of the epoch
 (`Restart(fresh: true)`) starts a period in the rule's **weight history**:
 the epoch, when, and the weights that serve from then. Sample ratio checks
 compare each period's exposures with its own weights, so a weight change
-never looks like a mismatch. A rule's `audit_state` now records its
-`exposure_epoch` and `description`; Restore never changes either (it notes
-a fresh restart it can't undo).
+never looks like a mismatch. Weights set before the history was kept are
+recorded, at their first change, as a period with no start: nobody knows
+what served before it, so it isn't tested. A purge that deletes exposures
+of the current epoch leaves a mark in the history. The history is read for
+operations and readouts only, not into every process's rules. A rule's
+`audit_state` now records its `exposure_epoch` and `description` (so every
+audit row carries the description); Restore never changes the epoch (it
+notes a fresh restart it can't undo), nor an exposed experiment's variant
+set.
 
 **Readouts** are the app's: it owns the funnel, the significance screen and
 any small-cell rule. The gem gives it:
@@ -752,9 +760,13 @@ StandardFlags::Exposures.srm(:home_hero)                  # the sample ratio che
 ```
 
 `counts(key, epoch:, since:, before:)` counts rows exposed in a window (a
-stage of a rollout, a period of the weight history), so it is the seam plans
-and per-stage checks read; `exposure_counts` on the rule row is the
-epoch-wide derived total.
+stage of a rollout, a period of the weight history); `exposure_counts` on
+the rule row is the epoch-wide derived total. On a sticky flag (every
+experiment, by default) a row's `exposed_at` is the unit's first exposure;
+a `sticky: false` flag's row moves to its latest change of value, so a
+window counts units first seen or re-valued in it. The store's
+`first_seen_counts(rule_id:, epoch:, since:, before:)` counts by
+`first_exposed_at` instead, which never moves.
 
 **Sample ratio checks** (`StandardFlags::SRM`) test each period's counts
 against its weights with a χ² goodness-of-fit test and report `:mismatch`
@@ -765,6 +777,20 @@ outright. A mismatch means the exposures can't be trusted (a bug in who is
 exposed, bots, a broken variant), not that a variant won.
 `conformance/srm.json` pins the test.
 
+A period counts the units first exposed in it, from `Exposures.settle`
+seconds after its weights changed (`config.refresh_interval` plus a
+minute; an epoch's first period counts from its start). Until then,
+processes with cached rules or a unit of work that started before the
+change still serve the old split, and their exposures would look like a
+mismatch, worst of all on a variant just weighted 0. Leaving units out by
+arrival time doesn't bias the split. A job that pins its rules for longer
+than the window can still skew a period. Two kinds of period aren't
+tested: `:unknown_weights` (weights set before the history was kept, or a
+store without the experiment columns migration, where `srm` returns
+`history: false` and the tools say to run it), and `:untestable` (every
+period of a `sticky: false` flag's epoch once its weights change, since its
+returning units move between periods).
+
 **Counts the gem shows** pass through `config.count_filter`, for small-cell
 suppression:
 
@@ -774,9 +800,14 @@ config.count_filter = ->(counts, key:) { counts.transform_values { |n| n < 3 ? n
 
 It gets `{ value => count }` and returns the same keys with a count to show
 or nil to suppress. The MCP experiment tools, the admin experiment page and
-`flags:exposures:reconcile` print only what it returns; when it suppressed
-or changed any cell, they also leave out the totals, expected counts and
-test statistics that could give the cell away (the status stays). A filter
+`flags:exposures:reconcile` print only what it returns. Every table one
+surface shows is filtered together: the epoch's counts, each period's, and
+the exposures outside every period (which a subtraction would show). A
+value suppressed or changed in any of them is suppressed in all, so no
+difference of printed counts gives it back (`Exposures.filter_tables`).
+Then the totals, expected counts and test statistics are left out too, and a
+status that follows from the counts alone (`thin`, or a weight-0 variant
+exposed) shows as `suppressed`. A filter
 that raises suppresses everything, reported once. Member counts and compat
 counts are operational and aren't filtered.
 
@@ -1207,9 +1238,9 @@ end
 | `list_members` | `flags:read` | One page (`offset`, `limit` up to 200) of a flag's (`key`) or a cohort's (`cohort`) members. |
 | `add_members`, `remove_members` | `flags:write` | Run AddMembers and RemoveMembers on a flag or a cohort. |
 | `list_cohorts`, `get_cohort` | `flags:read` (per cohort) | Cohorts with their unit, member count, archived state and the flags they're attached to. |
-| `experiment_status` | `flags:read` | An experiment (or `log_exposure:` flag): its rule, epoch, weights and weight history, description, exposure counts in the current epoch and its sample ratio status. Counts go through `config.count_filter`. |
+| `experiment_status` | `flags:read` | An experiment (or `log_exposure:` flag): its rule, epoch, weights and weight history, description, exposure counts in the current epoch and its sample ratio status. Counts go through `config.count_filter`. `detail: true` adds `srm_detail` (what `experiment_srm` returns) from the same reads. |
 | `experiment_srm` | `flags:read` | The sample ratio check per period of an epoch's weight history (`epoch:` optional): counts, weights, status, and χ², p and expected counts unless a cell is suppressed. |
-| `set_weights`, `restart` | `flags:ramp`, `flags:write` | Run SetWeights and Restart (`fresh:`). |
+| `set_weights`, `restart` | `flags:ramp`, `flags:write` | Run SetWeights and Restart (`fresh:`, `weights:`). |
 
 - **Reads** ask `config.authorize` for `"flags:read"`; `list_flags` and
   `list_cohorts` list only what the actor may read, and so do the

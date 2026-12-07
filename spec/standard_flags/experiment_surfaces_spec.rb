@@ -48,6 +48,17 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
       expect(op(ops::SetWeights, :strict_gates, weights: { "off" => 10_000 }).errors.first).to include("not an experiment")
     end
 
+    it "warns that a sticky: false experiment hashes its exposed units again" do
+      define_flags do
+        instance_eval(&OperationHelpers::REGISTRY)
+        experiment :loose_copy, owner: "growth", variants: %w[control long], unit: :account, sticky: false
+      end
+      op!(ops::SetVariants, :loose_copy, weights: { "control" => 5_000, "long" => 5_000 })
+      op!(ops::Start, :loose_copy)
+      result = op!(ops::SetWeights, :loose_copy, weights: { "control" => 1_000, "long" => 9_000 })
+      expect(result.warnings).to include(a_string_including("sticky: false"))
+    end
+
     it "needs flags:ramp" do
       StandardFlags.config.authorize = ->(_actor, scope, _key) { scope != "flags:ramp" }
       expect(OperationHelpers::Ops::SetWeights.scope).to eq("flags:ramp")
@@ -100,6 +111,85 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
       op!(ops::Pause, :home_hero)
       expect(op(ops::Restart, :home_hero, fresh: "yes").errors.first).to include("fresh must be")
       expect(op(ops::Restart, :new_checkout).errors.first).to include("records no exposures")
+    end
+  end
+
+  describe "a fixed variant set" do
+    it "refuses SetVariants once the epoch has exposures, so an exposed split changes only through SetWeights" do
+      op!(ops::SetVariants, :home_hero, weights: weights)
+      op!(ops::Start, :home_hero)
+      op!(ops::SetVariants, :home_hero, weights: { "control" => 5_000, "savings" => 5_000 }) # nothing exposed yet
+      (1..30).each { |id| ask(id) }
+      expect(op(ops::SetVariants, :home_hero, weights: weights).errors.first).to include("exposures in epoch 1", "SetWeights")
+      expect(op(ops::SetVariants, :home_hero, weights: {}).code).to eq(:invalid)
+      op!(ops::Stop, :home_hero, serve: "control")
+      expect(op(ops::SetVariants, :home_hero, weights: weights).code).to eq(:invalid)
+      expect(history.size).to eq(2)
+    end
+
+    it "starts a new epoch with a new split through Restart(fresh: true, weights:)" do
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+      (1..10).each { |id| ask(id) }
+      op!(ops::Pause, :home_hero)
+      expect(op(ops::Restart, :home_hero, weights: weights).errors.first).to include("fresh: true")
+      result = op!(ops::Restart, :home_hero, fresh: true, weights: weights)
+      expect(result.value).to include(fresh: true, epoch: 2)
+      expect(store.rule(:home_hero).weights).to eq(weights)
+      expect(history.last).to include("epoch" => 2, "weights" => weights)
+      expect(op(ops::Restart, :home_hero, fresh: true, weights: { "nope" => 10_000 }).code).to eq(:invalid)
+    end
+
+    it "keeps an exposed experiment's variant set when Restore would change it" do
+      start_split
+      (1..10).each { |id| ask(id) }
+      notes = []
+      past = store.rule(:home_hero).audit_state.merge(variant_weights: { "control" => 10_000 }).transform_keys(&:to_s)
+      plan = StandardFlags::Operations::Restore.new(at: Time.now.utc, reason: "x", keys: nil, apply: false, actor: system_actor,
+                                                    registry: StandardFlags.registry, trail: nil, now: Time.now.utc)
+                                               .send(:rule_plan, :home_hero, past, store.rule(:home_hero), notes)
+      expect(plan.attributes).not_to have_key(:variant_weights)
+      expect(notes).to include(a_string_including("variant set"))
+    end
+  end
+
+  describe "Restart after a purge" do
+    before do
+      StandardFlags.config.exposure_retention = 0
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+    end
+
+    it "refuses to restart in the same epoch when the purged units' weights changed, rather than hash them again" do
+      (1..40).each { |id| ask(id) }
+      op!(ops::SetWeights, :home_hero, weights: { "control" => 0, "savings" => 10_000 })
+      op!(ops::Stop, :home_hero, serve: "control")
+      expect(StandardFlags::Runtime.purge_exposures!(now: Time.now.utc + 1)).to eq(home_hero: 40)
+      result = op(ops::Restart, :home_hero)
+      expect(result).to have_attributes(code: :invalid, errors: [ a_string_including("purged", "fresh: true") ])
+      expect(StandardFlags::Exposures.srm(:home_hero)[:periods].size).to eq(2) # the purge mark is not a period
+    end
+
+    it "restarts in the same epoch when the weights never changed, and units keep their variants" do
+      before = (1..40).to_h { |id| [ id, ask(id) ] }
+      op!(ops::Stop, :home_hero, serve: "control")
+      StandardFlags::Runtime.purge_exposures!(now: Time.now.utc + 1)
+      op!(ops::Restart, :home_hero)
+      expect((1..40).to_h { |id| [ id, ask(id) ] }).to eq(before)
+    end
+  end
+
+  describe "a declared bucketing salt" do
+    it "is never replaced by a fresh restart" do
+      define_flags do
+        instance_eval(&OperationHelpers::REGISTRY)
+        experiment :migrated_copy, owner: "growth", variants: %w[control long], unit: :account,
+                                   bucketing: { version: 1, salt: "migrated-copy" }
+      end
+      op!(ops::SetVariants, :migrated_copy, weights: { "control" => 5_000, "long" => 5_000 })
+      op!(ops::Start, :migrated_copy)
+      op!(ops::Pause, :migrated_copy)
+      expect(op(ops::Restart, :migrated_copy, fresh: true).errors.first).to include("bucketing:")
+      expect(store.rule(:migrated_copy)).to have_attributes(salt: "migrated-copy", exposure_epoch: 1)
+      op!(ops::Restart, :migrated_copy)
     end
   end
 
@@ -175,6 +265,7 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
 
   describe "the sample ratio check" do
     it "tests each period of the epoch's weight history against its weights" do
+      allow(StandardFlags::Exposures).to receive(:settle).and_return(0) # see "waits out the settle window"
       start_split({ "control" => 5_000, "savings" => 5_000 })
       (1..400).each { |id| ask(id) }
       op!(ops::SetWeights, :home_hero, weights: { "control" => 2_000, "savings" => 8_000 })
@@ -195,11 +286,73 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
       expect(rule.exposure_epoch).to eq(1)
     end
 
-    it "uses the current weights for a rule without a history, and has nothing to test without weights" do
+    it "doesn't test weights that predate the weight history, and has nothing to test without weights" do
       store.put_rule(:home_hero, status: :running, variant_weights: { "control" => 5_000, "savings" => 5_000 })
-      expect(StandardFlags::Exposures.srm(:home_hero)[:periods].map { |period| period.slice(:since, :until) }).to eq([ { since: nil, until: nil } ])
+      200.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "c#{i}", value: "control") }
+      srm = StandardFlags::Exposures.srm(:home_hero)
+      expect(srm[:periods].map { |period| period.slice(:since, :until, :known) }).to eq([ { since: nil, until: nil, known: false } ])
+      expect(srm[:status]).to eq(:unknown_weights)
       store.put_rule(:home_hero, variant_weights: {})
+      StandardFlags::Runtime.expire! # readouts read rules through the process cache
       expect(StandardFlags::Exposures.srm(:home_hero)).to include(periods: [], status: nil)
+    end
+
+    it "keeps the weights that predate the history as an untested first period when they change" do
+      store.put_rule(:home_hero, status: :running, variant_weights: { "control" => 5_000, "savings" => 5_000 })
+      150.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "a#{i}", value: "control", exposed_at: Time.now.utc - 60) }
+      150.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "b#{i}", value: "savings", exposed_at: Time.now.utc - 60) }
+      op!(ops::SetWeights, :home_hero, weights: { "control" => 2_000, "savings" => 8_000 })
+      expect(history.first).to include("epoch" => 1, "since" => nil, "weights" => { "control" => 5_000, "savings" => 5_000 })
+      periods = StandardFlags::Exposures.srm(:home_hero)[:periods]
+      expect(periods.map { |period| [ period[:known], period[:counts].values.sum, period[:result].status ] })
+        .to eq([ [ false, 300, :unknown_weights ], [ true, 0, :thin ] ])
+    end
+
+    it "doesn't test against weights a store without the history can't vouch for" do
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+      allow(store).to receive(:experiment_columns?).and_return(false)
+      200.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "c#{i}", value: "control") }
+      expect(StandardFlags::Exposures.srm(:home_hero)).to include(status: :unknown_weights, history: false)
+    end
+
+    it "doesn't count what old rules served after a weight change against the new weights" do
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+      (1..10).each { |id| ask(id) }
+      allow(StandardFlags::Runtime).to receive(:expire!) # another process, still holding the old rules
+      op!(ops::SetWeights, :home_hero, weights: { "control" => 0, "savings" => 10_000 })
+      served = (11..60).map { |id| ask(id) }
+      expect(served.uniq.sort).to eq(%w[control savings]) # the old split served them
+      first, last = StandardFlags::Exposures.srm(:home_hero)[:periods]
+      expect([ first[:counts].values.sum, last[:counts] ]).to eq([ 10, {} ])
+      expect(last[:result].status).not_to eq(:mismatch)
+    end
+
+    it "waits out the settle window after a weight change, then counts units by their first exposure" do
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+      op!(ops::SetWeights, :home_hero, weights: { "control" => 0, "savings" => 10_000 })
+      changed = Time.iso8601(history.last["since"])
+      settle = StandardFlags::Exposures.settle
+      expect(settle).to eq(StandardFlags.config.refresh_interval + 60)
+      store.put_exposure(:home_hero, unit: :account, unit_key: "stale", value: "control", exposed_at: changed + settle - 1)
+      150.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "s#{i}", value: "savings", exposed_at: changed + settle) }
+      period = StandardFlags::Exposures.srm(:home_hero)[:periods].last
+      expect(period).to include(counted_since: changed + settle, counts: { "savings" => 150 })
+      expect(period[:result].status).to eq(:ok)
+    end
+
+    it "doesn't test a sticky: false flag's periods once its weights change, since returning units move between them" do
+      define_flags do
+        instance_eval(&OperationHelpers::REGISTRY)
+        experiment :loose_copy, owner: "growth", variants: %w[control long], unit: :account, sticky: false
+      end
+      op!(ops::SetVariants, :loose_copy, weights: { "control" => 5_000, "long" => 5_000 })
+      op!(ops::Start, :loose_copy)
+      (1..600).each { |id| StandardFlags.variant(:loose_copy, for: for_account(id)) }
+      expect(StandardFlags::Exposures.srm(:loose_copy)[:status]).to eq(:ok)
+      op!(ops::SetWeights, :loose_copy, weights: { "control" => 1_000, "long" => 9_000 })
+      (1..800).each { |id| StandardFlags.variant(:loose_copy, for: for_account(id)) }
+      srm = StandardFlags::Exposures.srm(:loose_copy)
+      expect([ srm[:status], srm[:periods].map { |period| period[:result].status } ]).to eq([ :untestable, %i[untestable untestable] ])
     end
   end
 
@@ -227,6 +380,48 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
       expect(StandardFlags::Exposures.filter(:home_hero, { "control" => 12 })[:suppressed]).to be(true)
       expect(reported).to eq([ "count_filter failed: IOError", "count_filter failed: TypeError" ])
       expect { StandardFlags.config.count_filter = 3 }.to raise_error(ArgumentError, /count_filter/)
+    end
+
+    def expose(count, value, prefix, at: Time.now.utc)
+      count.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "#{prefix}#{i}", value: value, exposed_at: at) }
+    end
+
+    it "never lets a suppressed cell be worked out by subtracting one printed count from another" do
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+      expose(100, "control", "a")
+      expose(100, "savings", "b")
+      op!(ops::SetWeights, :home_hero, weights: { "control" => 1_000, "savings" => 9_000 })
+      later = Time.now.utc + StandardFlags::Exposures.settle + 5
+      expose(1, "control", "c", at: later) # the small cell
+      expose(150, "savings", "d", at: later)
+      StandardFlags.config.count_filter = ->(counts, **) { counts.transform_values { |n| n < 3 ? nil : n } }
+      status = tool("experiment_status", "key" => "home_hero")
+      srm = tool("experiment_srm", "key" => "home_hero")
+      shown = [ status["counts"], *srm["periods"].map { |period| period["counts"] } ]
+      expect(shown.map { |counts| counts["control"] }).to eq([ nil, nil, nil ])
+      expect(shown.map { |counts| counts["savings"] }).to eq([ 250, 100, 150 ])
+      expect([ status["suppressed"], status["srm"]["p"], *srm["periods"].map { |period| period["suppressed"] } ]).to eq([ true, nil, true, true ])
+      expect(srm["periods"].flat_map(&:keys) & %w[total chi2 p expected]).to eq([])
+    end
+
+    it "hides a value whose exposures outside every period would show as a difference" do
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+      store.put_exposure(:home_hero, unit: :account, unit_key: "early", value: "control", exposed_at: Time.now.utc - 60)
+      100.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "a#{i}", value: "control") }
+      100.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "b#{i}", value: "savings") }
+      StandardFlags.config.count_filter = ->(counts, **) { counts.transform_values { |n| n < 3 ? nil : n } }
+      status = tool("experiment_status", "key" => "home_hero")
+      srm = tool("experiment_srm", "key" => "home_hero")
+      expect([ status["counts"]["control"], srm["periods"].first["counts"]["control"] ]).to eq([ nil, nil ])
+      expect(status["counts"]["savings"]).to eq(100)
+    end
+
+    it "shows a suppressed period's status as suppressed when it follows from the counts alone" do
+      start_split({ "control" => 5_000, "savings" => 5_000 })
+      2.times { |i| store.put_exposure(:home_hero, unit: :account, unit_key: "a#{i}", value: "control") }
+      StandardFlags.config.count_filter = ->(counts, **) { counts.transform_values { |n| n < 3 ? nil : n } }
+      expect(tool("experiment_srm", "key" => "home_hero")["periods"].first).to include("status" => "suppressed")
+      expect(tool("experiment_status", "key" => "home_hero")["srm"]).to include("status" => "suppressed")
     end
 
     it "filters flags:exposures:reconcile output" do
@@ -273,7 +468,7 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
       expect(srm).to include("key" => "home_hero", "epoch" => 1, "status" => "ok", "alarm_p" => 0.001, "minimum" => 100)
       expect(srm["periods"].first).to include("total" => 301, "df" => 1, "suppressed" => false)
       expect(srm["periods"].first.keys).to include("chi2", "p", "expected", "since", "until", "weights")
-      expect(tool("experiment_srm", "key" => "home_hero", "epoch" => 4)["periods"].first["total"]).to eq(0)
+      expect(tool("experiment_srm", "key" => "home_hero", "epoch" => 4)["periods"].first).to include("status" => "unknown_weights", "df" => nil)
     end
 
     it "refuse flags that record no exposures, readers the policy denies, and a store without the ledger" do
@@ -284,9 +479,9 @@ RSpec.describe "experiment surfaces", registry: OperationHelpers::REGISTRY do
     end
 
     it "turn store failures and a rule that vanished into tool errors" do
-      allow(StandardFlags::Exposures).to receive(:counts).and_raise(StandardFlags::Runtime::StoreError.new("x", cause_class: "PG::ConnectionBad"))
+      allow(store).to receive(:count_exposures).and_raise(StandardFlags::Runtime::StoreError.new("x", cause_class: "PG::ConnectionBad"))
       expect(tool("experiment_status", "key" => "home_hero")["error"]).to eq("code" => "store_error", "message" => "could not read the store (PG::ConnectionBad)")
-      allow(StandardFlags::Exposures).to receive(:srm).and_raise(ArgumentError, "no stored rule for :home_hero")
+      allow(store).to receive(:load).and_return(StandardFlags::Runtime::Loaded.new(rules: [], cohorts: []))
       expect(tool("experiment_srm", "key" => "home_hero")["error"]).to eq("code" => "invalid_arguments", "message" => "no stored rule for :home_hero")
     end
 

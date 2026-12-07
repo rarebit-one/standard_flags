@@ -145,6 +145,33 @@ RSpec.describe StandardFlags::Generators::MigrationsGenerator, type: :generator 
     end
   end
 
+  describe "the first-seen migration" do
+    def first_seen_migrations
+      Dir[File.join(destination_root, "db/migrate/*_add_standard_flags_exposure_first_seen.rb")]
+    end
+
+    it "adds first_exposed_at and its index, concurrently, between the exposures and experiment columns migrations" do
+      quietly { described_class.start([], destination_root: destination_root) }
+      content = File.read(first_seen_migrations.first)
+      expect(Dir[File.join(destination_root, "db/migrate/*.rb")].sort.map { |path| File.basename(path).sub(/\A\d+_/, "") })
+        .to eq(%w[create_standard_flags_tables.rb create_standard_flags_compat_stats.rb create_standard_flags_exposures.rb
+                  add_standard_flags_exposure_first_seen.rb add_standard_flags_experiment_columns.rb])
+      expect(content).to include("disable_ddl_transaction!", "add_column :standard_flags_exposures, :first_exposed_at, :datetime",
+                                 "algorithm: :concurrently")
+    end
+
+    it "is skipped once the column exists, and written when only it is missing" do
+      allow(described_class).to receive(:table_present?).and_return(true)
+      allow(described_class).to receive(:column_present?) { |_table, column| column == "weight_history" }
+      quietly { described_class.start([], destination_root: destination_root) }
+      expect(Dir[File.join(destination_root, "db/migrate/*.rb")].map { |path| File.basename(path).sub(/\A\d+_/, "") })
+        .to eq(%w[add_standard_flags_exposure_first_seen.rb])
+      allow(described_class).to receive_messages(column_present?: true)
+      output = quietly { described_class.start([], destination_root: File.join(destination_root, "again")) }
+      expect(output).to include("standard_flags_exposures.first_exposed_at already exists in the database")
+    end
+  end
+
   describe "the exposures migration" do
     def exposure_migrations
       Dir[File.join(destination_root, "db/migrate/*_create_standard_flags_exposures.rb")]

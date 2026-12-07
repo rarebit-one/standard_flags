@@ -1,0 +1,16 @@
+# When each unit was first exposed in an epoch, for StandardFlags' rollout
+# plans: a ledger row's exposed_at moves when the unit's value changes, so it
+# can't say when the unit was first seen; first_exposed_at is written once,
+# with the row, and never moved. The per-stage split check counts the units
+# first seen during the stage. Rows from before this migration keep it NULL,
+# so a split check simply doesn't count them. Additive: apps that already
+# ran create_standard_flags_exposures get only this column and its index.
+class AddStandardFlagsExposureFirstSeen < ActiveRecord::Migration<%= migration_version %>
+  disable_ddl_transaction!
+
+  def change
+    add_column :standard_flags_exposures, :first_exposed_at, :datetime
+    add_index :standard_flags_exposures, %i[rule_id epoch first_exposed_at], algorithm: :concurrently,
+      name: "index_standard_flags_exposures_first_seen"
+  end
+end

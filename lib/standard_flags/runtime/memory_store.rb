@@ -50,6 +50,7 @@ module StandardFlags
         @pending = nil # after_commit blocks of the write in progress
         @compat = {}
         @exposures = {} # [rule_id, epoch, unit_key] => Exposure
+        @first_exposed = {} # [rule_id, epoch, unit_key] => Time, never moved by a change of value
         @exposure_counts = Hash.new { |h, id| h[id] = {} } # rule_id => { "epoch" => { value => count } }
       end
 
@@ -270,6 +271,24 @@ module StandardFlags
         end
       end
 
+      # See Store#first_seen_counts.
+      def first_seen_counts(rule_id:, epoch:, since:, before: nil)
+        @mutex.synchronize do
+          @exposures.each_with_object(Hash.new(0)) do |(id, exposure), counts|
+            next unless exposure.rule_id == rule_id && exposure.epoch == epoch
+
+            first = @first_exposed[id]
+            next if (since && first < since) || (before && first >= before)
+
+            counts[exposure.value] += 1
+          end
+        end
+      end
+
+      def weight_history(rule_id)
+        @mutex.synchronize { @rules.each_value.find { |rule| rule.id == rule_id }&.weight_history || [] }
+      end
+
       def exposure_counts(keys)
         @mutex.synchronize do
           keys.map(&:to_sym).filter_map { |key| (rule = @rules[key]) && [ key, Values.deep_freeze(@exposure_counts[rule.id]) ] }.to_h
@@ -294,7 +313,14 @@ module StandardFlags
             next unless rule&.stopped?
 
             gone = @exposures.select { |_, e| e.rule_id == rule.id && e.exposed_at < before }.keys
-            gone.each { |id| @exposures.delete(id) }
+            if gone.any? { |_, epoch, _| epoch == rule.exposure_epoch }
+              mark = { "epoch" => rule.exposure_epoch, "purged_before" => before.utc.iso8601(6) }
+              @rules[rule.key] = rule.with(weight_history: Values.deep_freeze([ *rule.weight_history, mark ]))
+            end
+            gone.each do |id|
+              @exposures.delete(id)
+              @first_exposed.delete(id)
+            end
             recount_exposures(rule.id)
             deleted[rule.key] = gone.size
           end
@@ -475,7 +501,9 @@ module StandardFlags
       end
 
       def store_exposure(exposure)
-        @exposures[[ exposure.rule_id, exposure.epoch, exposure.unit_key ]] = exposure
+        id = [ exposure.rule_id, exposure.epoch, exposure.unit_key ]
+        @exposures[id] = exposure
+        @first_exposed[id] ||= exposure.exposed_at
         count_exposure(exposure.rule_id, exposure.epoch, exposure.value, 1)
       end
 

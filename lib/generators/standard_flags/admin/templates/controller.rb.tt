@@ -33,15 +33,16 @@ class <%= controller_class %> < <%= base_controller %>
     }
   end
 
-  # An experiment's weights, exposures and sample ratio check. Counts come
-  # through config.count_filter (suppressed cells are null).
+  # An experiment's weights, exposures and sample ratio check, from one
+  # tool call. Counts come through config.count_filter (suppressed cells
+  # are null).
   def experiment
-    status = tool("experiment_status", "key" => params[:id])
+    status = tool("experiment_status", "key" => params[:id], "detail" => true)
     return refuse(status) if status["error"]
 
-    srm = tool("experiment_srm", "key" => params[:id])
+    srm = status.delete("srm_detail")
     render inertia: "standard_flags/experiment", props: {
-      base_path: BASE_PATH, experiment: status, srm: (srm unless srm["error"]), flash: flash.to_hash
+      base_path: BASE_PATH, experiment: status, srm: srm, flash: flash.to_hash
     }
   end
 

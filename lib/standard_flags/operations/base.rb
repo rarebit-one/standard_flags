@@ -293,7 +293,11 @@ module StandardFlags
 
       # A change of weights, or of the exposure epoch, starts a period in
       # the rule's weight history: the epoch, when, and the weights that
-      # serve from then. Kept only where the store keeps the history.
+      # serve from then. The epoch's
+      # first entry, when its weights were set before the history was kept,
+      # follows one holding those weights with no `since`: they served for
+      # an unknown time, maybe after others. Kept only where the store keeps
+      # the history.
       def with_weight_history(attributes)
         return attributes unless attributes.key?(:variant_weights) || attributes.key?(:exposure_epoch)
 
@@ -302,8 +306,12 @@ module StandardFlags
         unchanged = epoch == @rule.exposure_epoch && weights == @rule.variant_weights.to_h
         return attributes if unchanged || weights.empty? || !Runtime.store.experiment_columns?
 
-        entry = { "epoch" => epoch, "since" => Time.now.utc.iso8601(6), "weights" => weights }
-        attributes.merge(weight_history: [ *@rule.weight_history, entry ])
+        entries = []
+        if epoch == @rule.exposure_epoch && @rule.weight_periods(epoch).empty? && @rule.variant_weights.any?
+          entries << { "epoch" => epoch, "since" => nil, "weights" => @rule.variant_weights.to_h }
+        end
+        entries << { "epoch" => epoch, "since" => Time.now.utc.iso8601(6), "weights" => weights }
+        attributes.merge(weight_history: [ *@rule.weight_history, *entries ])
       end
 
       # Adds a warning to the Result; the change still commits.

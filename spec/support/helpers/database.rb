@@ -68,9 +68,10 @@ module DatabaseHelpers
     load Dir[File.join(destination, "db/migrate/*_create_standard_flags_tables.rb")].first
     load Dir[File.join(destination, "db/migrate/*_create_standard_flags_compat_stats.rb")].first
     load Dir[File.join(destination, "db/migrate/*_create_standard_flags_exposures.rb")].first
+    load Dir[File.join(destination, "db/migrate/*_add_standard_flags_exposure_first_seen.rb")].first
     load Dir[File.join(destination, "db/migrate/*_add_standard_flags_experiment_columns.rb")].first
     migrations = [ CreateStandardFlagsTables, CreateStandardFlagsCompatStats, CreateStandardFlagsExposures,
-                   AddStandardFlagsExperimentColumns ]
+                   AddStandardFlagsExposureFirstSeen, AddStandardFlagsExperimentColumns ]
     (direction == :down ? migrations.reverse : migrations).each { |migration| migration.migrate(direction) }
   end
 

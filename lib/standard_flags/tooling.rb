@@ -569,14 +569,22 @@ module StandardFlags
           readonly members: ReadonlyArray<FlagMember>;
         }
 
-        export type SrmStatus = "ok" | "mismatch" | "thin";
+        /**
+         * "unknown_weights": what served the period isn't known (weights set before the
+         * history was kept, or a store without it). "untestable": a sticky: false flag
+         * whose weights changed this epoch. "suppressed": a status the counts alone
+         * give (thin, or a weight-0 variant exposed) while a cell is suppressed.
+         */
+        export type SrmStatus = "ok" | "mismatch" | "thin" | "unknown_weights" | "untestable" | "suppressed";
 
         /** Counts as config.count_filter shows them: null is a suppressed cell. */
         export type ExposureCounts = Readonly<Record<string, number | null>>;
 
         export interface ExperimentWeightPeriod {
+          /** null for weights set before the history was kept. */
           readonly since: string | null;
           readonly weights: Readonly<Record<string, number>>;
+          readonly known: boolean;
         }
 
         export interface ExperimentStatus {
@@ -594,17 +602,30 @@ module StandardFlags
           /** True when any cell was suppressed or changed; totals are then left out. */
           readonly suppressed: boolean;
           readonly total?: number;
-          readonly srm: { readonly status: SrmStatus | null; readonly periods: number; readonly minimum: number; readonly p: number | null } | null;
+          readonly srm: {
+            readonly status: SrmStatus | null;
+            readonly periods: number;
+            readonly minimum: number;
+            readonly p: number | null;
+            readonly note?: string;
+          } | null;
+          /** With detail: true. */
+          readonly srm_detail?: ExperimentSrm;
         }
 
         export interface ExperimentSrmPeriod {
           readonly since: string | null;
+          /** Units first seen from here count: a minute or so after since, while old rules still serve. */
+          readonly counted_since: string | null;
           readonly until: string | null;
           readonly weights: Readonly<Record<string, number>>;
+          readonly known: boolean;
           readonly counts: ExposureCounts;
+          /** True when any cell on the surface was suppressed or changed. */
           readonly suppressed: boolean;
           readonly status: SrmStatus;
-          readonly df: number;
+          /** null when the period wasn't tested. */
+          readonly df: number | null;
           /** Left out when suppressed. */
           readonly total?: number;
           readonly chi2?: number | null;
@@ -619,6 +640,8 @@ module StandardFlags
           readonly alarm_p: number;
           readonly minimum: number;
           readonly periods: ReadonlyArray<ExperimentSrmPeriod>;
+          /** Set when the store keeps no weight history. */
+          readonly note?: string;
         }
 
         export interface FlagAuditEntry {

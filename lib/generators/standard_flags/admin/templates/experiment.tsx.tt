@@ -192,13 +192,16 @@ export default function StandardFlagsExperiment({ base_path, experiment, srm, fl
           <p>
             Status: <strong>{srm.status ?? "no split"}</strong> (alarm below p = {srm.alarm_p}; thin below {srm.minimum} exposures)
           </p>
+          {srm.note && <p>{srm.note}</p>}
           {srm.periods.map((period, index) => (
             <article key={`${period.since}-${index}`}>
               <h3>
-                {period.since ?? "Start"} to {period.until ?? "now"}: {period.status}
+                {period.since ?? (period.known ? "Start" : "Before the weight history")} to {period.until ?? "now"}: {period.status}
               </h3>
               <CountsTable values={Object.keys(period.weights)} counts={period.counts} />
-              {period.suppressed ? (
+              {period.df === null ? (
+                <p>Not tested.</p>
+              ) : period.suppressed ? (
                 <p>Some counts are suppressed, so the test statistics are not shown.</p>
               ) : (
                 <p>

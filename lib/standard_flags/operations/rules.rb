@@ -85,7 +85,9 @@ module StandardFlags
     end
 
     # Sets variant weights over the flag's variants or mode values, summing
-    # to 10,000. An empty Hash clears them.
+    # to 10,000. An empty Hash clears them. Refused for an experiment whose
+    # current epoch has exposures (see Experiments.variant_set_fixed?): use
+    # SetWeights, or Restart(fresh: true, weights:).
     class SetVariants < Base
       scope "flags:ramp"
       arguments required: %i[weights]
@@ -95,6 +97,10 @@ module StandardFlags
       def event = Events::FLAG_EVENTS[:variants_set]
 
       def perform
+        if Experiments.variant_set_fixed?(definition, @rule)
+          raise Failure.new(:invalid, ":#{@key} has exposures in epoch #{@rule.exposure_epoch}, so its variant set is fixed: change " \
+                                      "its weights with SetWeights (a weight may be 0), or start a new epoch with Restart(fresh: true, weights:)")
+        end
         validate.unit!(definition, registry, "variant weights")
         weights = validate.weights!(definition, arg(:weights))
         validate.v1_split!(definition, @rule.hash_version, @rule.percentage_bps, weights)
