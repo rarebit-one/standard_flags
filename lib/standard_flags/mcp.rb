@@ -300,10 +300,12 @@ require "standard_flags/mcp/writes"
 require "standard_flags/mcp/members"
 require "standard_flags/mcp/cohorts"
 require "standard_flags/mcp/gating"
+require "standard_flags/mcp/experiments"
 
 module StandardFlags
   module MCP
     TOOLS = [ ListFlags, GetFlag, StartFlag, PauseFlag, StopFlag, RampFlag, SetFlagValue,
-              ListMembers, AddMembers, RemoveMembers, ListCohorts, GetCohort ].freeze
+              ListMembers, AddMembers, RemoveMembers, ListCohorts, GetCohort,
+              ExperimentStatus, ExperimentSrm, SetWeights, Restart ].freeze
   end
 end

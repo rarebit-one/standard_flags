@@ -196,8 +196,11 @@ module StandardFlags
       def rule_plan(key, past, rule, notes)
         current = plain((rule || Runtime::Rule.build(key: key, salt: past["salt"], hash_version: past["hash_version"])).audit_state)
         notes << "bucketing (salt, hash version) differs and can't change; kept" if bucketing(past) != bucketing(current)
+        if past.key?("exposure_epoch") && past["exposure_epoch"] != current["exposure_epoch"]
+          notes << "exposure epoch differs (a fresh restart) and can't change; kept"
+        end
         status_plan(past, current, notes) + conditions_plan(past, current) + ramp_plan(past, current, notes) +
-          variants_plan(past, current) + value_plan(past, current) + cohorts_plan(past, current)
+          variants_plan(key, rule, past, current, notes) + value_plan(past, current) + cohorts_plan(past, current)
       end
 
       def status_plan(past, current, notes)
@@ -241,8 +244,15 @@ module StandardFlags
         change("percentage #{bps_text(current)} → #{bps_text(past)}", percentage_bps: bps, rollout_value: rollout)
       end
 
-      def variants_plan(past, current)
+      def variants_plan(key, rule, past, current, notes)
         return Plan.empty if past["variant_weights"] == current["variant_weights"]
+
+        definition = registry[key]
+        if rule && definition && Experiments.variant_set_fixed?(definition, rule) &&
+           past["variant_weights"].to_h.keys.sort != current["variant_weights"].to_h.keys.sort
+          notes << "variant set differs, and an exposed experiment's is fixed; kept"
+          return Plan.empty
+        end
 
         change("variants #{json(current['variant_weights'])} → #{json(past['variant_weights'])}",
                variant_weights: past["variant_weights"])

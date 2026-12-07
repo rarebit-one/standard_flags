@@ -288,7 +288,46 @@ module StandardFlags
       end
 
       def save!(attributes)
-        @rule = tx.save_rule(@rule, attributes)
+        @rule = tx.save_rule(@rule, with_weight_history(attributes))
+      end
+
+      # A change of weights, or of the exposure epoch, starts a period in
+      # the rule's weight history: the epoch, when, and the weights that
+      # serve from then. The epoch's
+      # first entry, when its weights were set before the history was kept,
+      # follows one holding those weights with no `since`: they served for
+      # an unknown time, maybe after others. Kept only where the store keeps
+      # the history.
+      def with_weight_history(attributes)
+        attributes = with_percentage_mark(attributes)
+        return attributes unless attributes.key?(:variant_weights) || attributes.key?(:exposure_epoch)
+
+        epoch = attributes.fetch(:exposure_epoch, @rule.exposure_epoch)
+        weights = (attributes[:variant_weights] || @rule.variant_weights).to_h { |value, weight| [ value.to_s, weight ] }
+        unchanged = epoch == @rule.exposure_epoch && weights == @rule.variant_weights.to_h
+        return attributes if unchanged || weights.empty? || !Runtime.store.experiment_columns?
+
+        entries = []
+        if epoch == @rule.exposure_epoch && @rule.weight_periods(epoch).empty? && @rule.variant_weights.any?
+          entries << { "epoch" => epoch, "since" => nil, "weights" => @rule.variant_weights.to_h }
+        end
+        entries << { "epoch" => epoch, "since" => Time.now.utc.iso8601(6), "weights" => weights }
+        attributes.merge(weight_history: [ *attributes.fetch(:weight_history, @rule.weight_history), *entries ])
+      end
+
+      # A change of a sticky experiment's percentage leaves a mark in the
+      # weight history: the epoch, when, the new percentage and the one
+      # before it (nil: no percentage). It is not a period (no weights), so
+      # sample ratio checks skip it; Restart reads it (Rule#percentage_peak)
+      # before hashing purged units again. A draft rule has served nobody,
+      # so its changes leave none.
+      def with_percentage_mark(attributes)
+        return attributes unless attributes.key?(:percentage_bps) && attributes[:percentage_bps] != @rule.percentage_bps
+        return attributes unless definition&.sticky? && !@rule.draft? && Runtime.store.experiment_columns?
+
+        mark = { "epoch" => @rule.exposure_epoch, "since" => Time.now.utc.iso8601(6),
+                 "percentage_bps" => attributes[:percentage_bps], "previous_bps" => @rule.percentage_bps }
+        attributes.merge(weight_history: [ *@rule.weight_history, mark ])
       end
 
       # Adds a warning to the Result; the change still commits.

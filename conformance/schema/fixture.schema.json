@@ -26,7 +26,8 @@
         "delivery",
         "client_state",
         "client_status",
-        "manifest_check"
+        "manifest_check",
+        "srm"
       ]
     },
     "scope": {
@@ -164,6 +165,18 @@
       },
       "then": {
         "$ref": "#/$defs/manifest_check_suite"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "suite": {
+            "const": "srm"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/srm_suite"
       }
     }
   ],
@@ -1998,6 +2011,92 @@
         }
       },
       "additionalProperties": false
+    },
+    "srm_suite": {
+      "required": [
+        "cases"
+      ],
+      "properties": {
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "weights",
+              "counts",
+              "minimum",
+              "expected"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/$defs/scope"
+              },
+              "weights": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "counts": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "minimum": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "expected": {
+                "type": "object",
+                "required": [
+                  "status",
+                  "total",
+                  "df",
+                  "chi2",
+                  "p"
+                ],
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "ok",
+                      "mismatch",
+                      "thin"
+                    ]
+                  },
+                  "total": {
+                    "type": "integer"
+                  },
+                  "df": {
+                    "type": "integer"
+                  },
+                  "chi2": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "p": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
     }
   }
 }

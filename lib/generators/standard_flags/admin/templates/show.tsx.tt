@@ -107,6 +107,11 @@ export default function StandardFlagsShow({ base_path, flag, members, audit, fla
         <Link href={base_path}>All flags</Link>
       </p>
       <h1>{flag.key}</h1>
+      {flag.kind === "experiment" && (
+        <p>
+          <Link href={`${base_path}/${flag.key}/experiment`}>Weights, exposures and sample ratio check</Link>
+        </p>
+      )}
       {flash.notice && <p role="status">{flash.notice}</p>}
       {flash.alert && <p role="alert">{flash.alert}</p>}
       {flag.pinned && (

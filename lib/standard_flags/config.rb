@@ -110,6 +110,17 @@ module StandardFlags
     # PurgeJob. A running or paused rule's are never purged, whatever this
     # says.
     attr_reader :exposure_retention
+    # `call(counts, key:)` filters exposure counts before any gem surface
+    # (MCP tools, the admin page, flags:exposures:reconcile) shows them, for
+    # small-cell suppression: `counts` is `{ value => Integer }`; return the
+    # same keys with an Integer to show, or nil to suppress. A changed or
+    # suppressed cell hides the totals and test statistics that could
+    # reveal it; a filter that raises suppresses everything. nil (the
+    # default) shows counts as they are.
+    attr_reader :count_filter
+    # The fewest exposures a sample ratio check tests; below it, or below 5
+    # expected per weighted variant, the sample is thin.
+    attr_accessor :srm_minimum
     # Whether each process records which flags it evaluated, writing
     # standard_flags_rules.last_evaluated_at for `flags:stale`, and at most
     # how often (seconds) it writes.
@@ -168,6 +179,8 @@ module StandardFlags
       @max_conditions_bytes = 64 * 1024
       @membership_retention = 90 * 86_400
       @exposure_retention = nil
+      @count_filter = nil
+      @srm_minimum = 100
       @track_evaluations = true
       @evaluation_tracking_interval = 3_600
       @track_compat = false
@@ -216,6 +229,12 @@ module StandardFlags
       raise ArgumentError, "rule_filter must respond to call(rule, definition)" unless filter.nil? || filter.respond_to?(:call)
 
       @rule_filter = filter
+    end
+
+    def count_filter=(filter)
+      raise ArgumentError, "count_filter must respond to call(counts, key:)" unless filter.nil? || filter.respond_to?(:call)
+
+      @count_filter = filter
     end
 
     def exposure_retention=(retention)

@@ -19,8 +19,14 @@ module StandardFlags
       ].freeze
       # Read only once the exposures migration has added it.
       EPOCH_COLUMN = :exposure_epoch
+      # Read (and written) only once the experiment columns migration has
+      # added them. The weight history is read only for a locked rule (the
+      # write path) and by `weight_history`, never by `load`: every process
+      # loads every rule each refresh, and only readouts need it.
+      EXPERIMENT_COLUMNS = %i[description weight_history].freeze
       EXPOSURE_COLUMNS = %i[rule_id epoch unit unit_key value exposed_at].freeze
       EXPOSURES_TABLE = "standard_flags_exposures".freeze
+      FIRST_SEEN_COLUMN = :first_exposed_at
       # Seconds before a store that found no ledger looks again.
       RECHECK = 60
       # The counts of one rule's epoch, with $deltas (value, n) added:
@@ -142,6 +148,38 @@ module StandardFlags
         false
       end
 
+      # Whether the experiment columns migration has run (the rule's
+      # description and weight history). Asked again each time: it is one
+      # schema-cache lookup.
+      def experiment_columns?
+        Models::Rule.column_names.include?("weight_history")
+      rescue StandardError
+        false
+      end
+
+      # Whether the ledger has first_exposed_at, which claims then write once
+      # per row (and a change of value never moves). Kept and rechecked as
+      # exposures? is.
+      def first_seen?
+        return true if @first_seen
+        return false if @first_seen_checked_at && monotonic - @first_seen_checked_at < RECHECK
+
+        found = Models::Record.with_connection do |connection|
+          connection.data_source_exists?(EXPOSURES_TABLE) && connection.column_exists?(EXPOSURES_TABLE, FIRST_SEEN_COLUMN)
+        end
+        Models::Exposure.reset_column_information if found
+        @first_seen_checked_at = monotonic
+        @first_seen = found
+      rescue StandardError
+        false
+      end
+
+      def weight_history(rule_id)
+        return [] unless experiment_columns?
+
+        read("weight history") { Values.deep_freeze(Models::Rule.where(id: rule_id).pick(:weight_history) || []) }
+      end
+
       def exposures(unit, unit_keys, rule_ids)
         read("exposure lookup", quote: false) do
           Models::Exposure.where(unit: unit.to_s, unit_key: unit_keys, rule_id: rule_ids)
@@ -194,6 +232,33 @@ module StandardFlags
         end
       end
 
+      def exposure_scope(rule_id, epoch)
+        scope = Models::Exposure.where(rule_id: rule_id)
+        epoch.nil? ? scope : scope.where(epoch: epoch)
+      end
+
+      def count_exposures(rule_id, epoch:, since: nil, before: nil)
+        read("exposure count") do
+          scope = Models::Exposure.where(rule_id: rule_id, epoch: epoch)
+          scope = scope.where(exposed_at: since..) if since
+          scope = scope.where(exposed_at: ...before) if before
+          scope.group(:value).count
+        end
+      end
+
+      # See Store#first_seen_counts. nil until the first-seen migration has
+      # added the column (asked again after RECHECK seconds, as exposures?).
+      def first_seen_counts(rule_id:, epoch:, since:, before: nil)
+        return nil unless first_seen?
+
+        read("first-seen exposure counts") do
+          scope = Models::Exposure.where(rule_id: rule_id, epoch: epoch).where.not(first_exposed_at: nil)
+          scope = scope.where(first_exposed_at: since..) if since
+          scope = scope.where(first_exposed_at: ...before) if before
+          scope.group(:value).count
+        end
+      end
+
       def exposure_counts(keys)
         read("exposure counts") do
           Models::Rule.where(key: keys.map(&:to_s)).pluck(:key, :exposure_counts).to_h do |key, counts|
@@ -228,10 +293,12 @@ module StandardFlags
         guard("exposure purge") do
           cutoffs.each_with_object({}) do |(key, before), deleted|
             Models::Record.transaction(requires_new: true) do
-              id = Models::Rule.where(key: key.to_s, status: "stopped").lock.pick(:id)
+              id, epoch = Models::Rule.where(key: key.to_s, status: "stopped").lock.pick(:id, EPOCH_COLUMN)
               next unless id
 
-              deleted[key.to_sym] = Models::Exposure.where(rule_id: id, exposed_at: ...before).delete_all
+              rows = Models::Exposure.where(rule_id: id, exposed_at: ...before)
+              mark_purge(id, epoch, before) if rows.where(epoch: epoch).exists?
+              deleted[key.to_sym] = rows.delete_all
               Models::Rule.where(id: id).update_all("exposure_counts = #{RECOUNT}")
             end
           end
@@ -402,9 +469,14 @@ module StandardFlags
 
         # lock_version is ActiveRecord's optimistic-locking column, so
         # update! moves it on by one.
+        # The experiment columns (the weight history, a description) are
+        # left out until their migration has added them; operations that
+        # need one check `experiment_columns?` first. Any other attribute
+        # the table lacks is an error.
         def save_rule(rule, attributes)
           record = @rules.fetch(rule.key.to_s)
-          record.update!(attributes.merge(updated_at: Time.now.utc))
+          record.update!(attributes.reject { |name, _| EXPERIMENT_COLUMNS.include?(name) && !record.has_attribute?(name) }
+                                   .merge(updated_at: Time.now.utc))
           rule(record)
         end
 
@@ -541,7 +613,7 @@ module StandardFlags
         end
 
         def rule(record)
-          columns = RULE_COLUMNS + (record.has_attribute?(EPOCH_COLUMN) ? [ EPOCH_COLUMN ] : [])
+          columns = (RULE_COLUMNS + [ EPOCH_COLUMN ] + EXPERIMENT_COLUMNS).select { |column| record.has_attribute?(column) }
           Runtime::Rule.build(**columns.to_h { |column| [ column, record.public_send(column) ] })
         end
 
@@ -597,7 +669,17 @@ module StandardFlags
       end
 
       def rule_columns
-        Models::Rule.column_names.include?(EPOCH_COLUMN.to_s) ? RULE_COLUMNS + [ EPOCH_COLUMN ] : RULE_COLUMNS
+        present = Models::Rule.column_names
+        RULE_COLUMNS + [ EPOCH_COLUMN, :description ].select { |column| present.include?(column.to_s) }
+      end
+
+      # Appends the purge mark for `epoch` to the rule's weight history.
+      def mark_purge(rule_id, epoch, before)
+        return unless experiment_columns?
+
+        mark = { "epoch" => epoch, "purged_before" => before.utc.iso8601(6) }
+        Models::Rule.where(id: rule_id)
+                    .update_all([ "weight_history = weight_history || jsonb_build_array(CAST(? AS jsonb))", JSON.generate(mark) ])
       end
 
       def lock_rule_for_claim(connection, rule_id)
@@ -619,6 +701,9 @@ module StandardFlags
         else
           "DO NOTHING"
         end
+        # A new row's first_exposed_at is its exposed_at; a replaced row's is
+        # left as it was, so it always says when the unit was first seen.
+        first_column, first_value = first_seen? ? [ ", first_exposed_at", ", $4::timestamp" ] : [ "", "" ]
         sql = <<~SQL.squish
           WITH input (unit_key, value) AS (VALUES #{rows.join(', ')}),
           prior AS (
@@ -626,8 +711,8 @@ module StandardFlags
             WHERE rule_id = $1::#{id_type} AND epoch = $2::integer AND unit_key IN (SELECT unit_key FROM input)
           ),
           claimed AS (
-            INSERT INTO standard_flags_exposures (rule_id, epoch, unit, unit_key, value, exposed_at)
-            SELECT $1::#{id_type}, $2::integer, $3::text, unit_key, value, $4::timestamp FROM input
+            INSERT INTO standard_flags_exposures (rule_id, epoch, unit, unit_key, value, exposed_at#{first_column})
+            SELECT $1::#{id_type}, $2::integer, $3::text, unit_key, value, $4::timestamp#{first_value} FROM input
             ON CONFLICT (rule_id, epoch, unit_key) #{conflict}
             RETURNING unit_key, value
           ),

@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Evaluation#to_h` and the sampled `evaluate.standard_flags` payload carry
   `exposure:` (nil unless asking recorded one). Code that builds an
   Evaluation with `new` needs no change: `exposure` defaults to nil.
+- **Two more additive migrations.** `add_standard_flags_exposure_first_seen`
+  adds `first_exposed_at` to the exposure ledger (written once with the
+  row, never moved by a change of value), with a concurrent index on
+  `(rule_id, epoch, first_exposed_at)`. `add_standard_flags_experiment_columns`
+  adds `description` and `weight_history` to `standard_flags_rules`. The
+  generator skips each when its column exists. Without the second, rules
+  load and experiments run, but SetDescription is refused, no weight history
+  is kept and sample ratio checks report `unknown_weights`.
+- **Rule audit states** (`audit_state`, so audit rows, events and the MCP
+  `rule` object) gain `exposure_epoch` and `description`.
 
 ### Added
 
@@ -86,8 +96,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `expected_exposures`, a rule's `exposure_epoch`, and the `sticky` and
   `log_exposure` flag attributes.
 
+- **Experiment operations:** `SetWeights` (`flags:ramp`) changes an
+  experiment's split keeping its variant set, never moving a sticky
+  experiment's exposed unit (a `sticky: false` one warns);
+  `Restart(fresh:, weights:)` restarts a paused or stopped rule, keeping the
+  exposure epoch, or with `fresh: true` starting a new epoch and salt (and
+  with `weights:`, a new split). `fresh: true` is refused for a flag that
+  declares `bucketing:`; a same-epoch restart is refused after a purge
+  deleted units exposed under weights that have since changed.
+  `SetDescription`. Events `standard_flags.flag.weights_set`, `.restarted`
+  (with `fresh` and `epoch`) and `.described`. `Stop`/`Start` keep the
+  epoch.
+- **Weight history:** every change of weights or epoch records a period
+  (epoch, since, weights) on the rule; weights that predate the history
+  are recorded as an untested period at their first change, and a purge of
+  the current epoch leaves a mark. It is read by operations and readouts,
+  not by every process's rule refresh.
+- **Readout hooks:** `StandardFlags::Exposures.for(key, epoch:)` (an
+  ActiveRecord relation to join to a funnel), `counts(key, epoch:, since:,
+  before:)` (exact per-window counts from the ledger, the seam for
+  per-stage checks), `exposed_values(unit:, unit_key:)` (for funnel
+  stamping) and `srm(key, epoch:)`.
+- **Sample ratio checks:** `StandardFlags::SRM.test`, a χ² goodness-of-fit
+  test per weight period, mismatch at p < 0.001, thin below
+  `config.srm_minimum` (100) or 5 expected per variant;
+  `conformance/srm.json` (13 cases, suite `srm`). Each period counts units
+  by first exposure from `Exposures.settle` seconds after its weights
+  changed (refresh interval plus a minute), so old rules still serving
+  after a change don't raise a false alarm. Periods whose weights aren't
+  known report `unknown_weights`; a `sticky: false` flag's periods report
+  `untestable` once its weights change, and a `log_exposure:` flag's always
+  do (its ledger also holds the units outside its split).
+- **`config.count_filter`** (`call(counts, key:)`): small-cell suppression
+  applied wherever the gem shows exposure counts (MCP experiment tools, the
+  admin experiment page, `flags:exposures:reconcile`). Every table on one
+  surface is filtered together (`Exposures.filter_tables`), so a value
+  suppressed in one is suppressed in all and no subtraction gives it back;
+  totals and test statistics are then hidden, and a status the counts alone
+  give shows as `suppressed`.
+- **MCP tools** `experiment_status` (`detail: true` adds the per-period
+  check), `experiment_srm`, `set_weights` and `restart`, with TypeScript types (`ExperimentStatus`, `ExperimentSrm`,
+  `ExposureCounts`); `FlagRule` gains `exposure_epoch` and `description`.
+- **Admin generator:** an experiment page (`experiment.tsx`, `GET
+  /:id/experiment`) with weights, weight history, filtered counts, the
+  sample ratio check and forms for SetWeights and Restart.
+- Store interface: `exposure_scope`, `count_exposures`, `weight_history`,
+  `first_seen_counts` (optional; nil without first exposures) and
+  `experiment_columns?` (optional; false keeps no history).
+
 ### Changed
 
+- Restore notes, and keeps, an exposure epoch moved by a fresh restart, and
+  an exposed experiment's variant set. Its write checks the variant set
+  again under the rule's lock, so a unit first exposed after the plan (a
+  claim never moves `lock_version`) fails that target rather than losing
+  its variant.
+- A non-fresh `Restart` of a sticky experiment whose epoch was purged is
+  also refused when its percentage is below one that served in the epoch:
+  re-hashed units outside it would lose their variant. A change of a sticky
+  experiment's percentage (outside draft) leaves a mark in the weight
+  history (`percentage_bps`, `previous_bps`; not a period) for this check.
+- The admin generator's experiment page keys its forms on the rule's
+  revision, so after a successful change they send the new
+  `expected_revision` instead of failing as stale.
+- `SetVariants` is refused for an experiment whose current epoch has
+  exposures: change its weights with `SetWeights`, or start a new epoch
+  with `Restart(fresh: true, weights:)`.
 - The prepared-statements-off health warning names exposure lookups too.
 - Payload and OFREP builds (`StandardFlags.payload`, `Delivery`) read
   through `Reader.new(..., expose: false)`, so building a client's flags

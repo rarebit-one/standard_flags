@@ -30,7 +30,8 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
     it "are plain objects with a name, a description, a JSON Schema and call(arguments, actor:)" do
       tools = described_class.tools
       expect(tools.map(&:name)).to eq(%w[list_flags get_flag start_flag pause_flag stop_flag ramp_flag set_flag_value
-                                         list_members add_members remove_members list_cohorts get_cohort])
+                                         list_members add_members remove_members list_cohorts get_cohort
+                                         experiment_status experiment_srm set_weights restart])
       expect(tools.map(&:description)).to all(be_a(String).and(satisfy { |d| d.length > 20 }))
       expect(tools.map(&:input_schema)).to all(include("type" => "object", "additionalProperties" => false))
       expect(tools.map { |tool| JSON.parse(JSON.generate(tool.input_schema)) }).to eq(tools.map(&:input_schema))
@@ -39,7 +40,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
     end
 
     it "every write needs a reason, and takes expected_revision" do
-      %w[start_flag pause_flag stop_flag ramp_flag set_flag_value add_members remove_members].each do |name|
+      %w[start_flag pause_flag stop_flag ramp_flag set_flag_value add_members remove_members set_weights restart].each do |name|
         schema = described_class.tool(name).input_schema
         expect(schema["required"]).to include("reason")
         expect(schema["properties"]).to include("expected_revision" => include("type" => "integer"))
@@ -54,7 +55,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
           tool.call(args, actor: actor)
         end
       end
-      expect(registry.size).to eq(12)
+      expect(registry.size).to eq(16)
       expect(registry["get_flag"][:handler].call({ "key" => "new_checkout" }, user)).to include("key" => "new_checkout")
     end
 

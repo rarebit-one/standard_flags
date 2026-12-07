@@ -155,11 +155,18 @@ module StandardFlags
       [ CLAIMS_MEMO, candidate.rule_id, candidate.epoch, candidate.unit_key, candidate.value ]
     end
 
-    # What `flags:exposures:reconcile` prints.
+    # What `flags:exposures:reconcile` prints: each epoch's counts through
+    # `config.count_filter` (a suppressed cell prints as null).
     def render_reconciled(changed)
       return "exposure counts match the ledger" if changed.empty?
 
-      changed.map { |key, before, after| "#{key}: #{JSON.generate(before)} -> #{JSON.generate(after)}" }.join("\n")
+      changed.map do |key, before, after|
+        "#{key}: #{JSON.generate(filtered_epochs(key, before))} -> #{JSON.generate(filtered_epochs(key, after))}"
+      end.join("\n")
+    end
+
+    def filtered_epochs(key, by_epoch)
+      by_epoch.to_h { |epoch, counts| [ epoch, filter(key, counts.to_h)[:counts] ] }
     end
 
     # What `flags:exposures:purge` prints.

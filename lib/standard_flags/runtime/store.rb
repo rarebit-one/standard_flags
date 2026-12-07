@@ -53,9 +53,21 @@ module StandardFlags
     #                                 that already has a row keeps it (the
     #                                 first writer wins), unless `replace`
     #                                 is true and its value differs, when the
-    #                                 row takes the new value. Returns `{
-    #                                 unit_key => value }` for the rows it
-    #                                 wrote.
+    #                                 row takes the new value (a row's first
+    #                                 exposure time, where the store keeps
+    #                                 it, never moves). Returns `{ unit_key
+    #                                 => value }` for the rows it wrote.
+    # * exposure_scope(rule_id, epoch) — the rule's exposures in `epoch`
+    #                                 (every epoch when nil), for readouts:
+    #                                 an ActiveRecord relation, or an Array.
+    # * count_exposures(rule_id, epoch:, since: nil, before: nil)
+    #                               — `{ value => count }` of the rule's rows
+    #                                 in `epoch`, exposed at or after `since`
+    #                                 and before `before` when given: exact,
+    #                                 from the ledger, not exposure_counts.
+    # * weight_history(rule_id)     — the rule's weight history (see
+    #                                 Rule#weight_periods), which `load`
+    #                                 may leave out; [] without one.
     # * exposure_counts(keys)       — `{ key => { "epoch" => { value =>
     #                                 count } } }` for those rules.
     # * reconcile_exposures(keys)   — rebuilds those rules' counts (every
@@ -72,7 +84,23 @@ module StandardFlags
     #                                 each rule's exposures older than its
     #                                 time, only while the rule is stopped
     #                                 (checked under a lock), and rebuilds
-    #                                 its counts. Returns `{ key => deleted }`.
+    #                                 its counts. When it deletes any of the
+    #                                 current epoch's rows, it marks that in
+    #                                 the weight history (`{ "epoch",
+    #                                 "purged_before" }`), where the store
+    #                                 keeps one. Returns `{ key => deleted }`.
+    # * first_seen_counts(rule_id:, epoch:, since:, before: nil)
+    #                               — `{ value => units }` for the units whose
+    #                                 first exposure in that epoch was at or
+    #                                 after `since` (when given) and before
+    #                                 `before` (when given): a row's
+    #                                 first_exposed_at, which a later change
+    #                                 of value never moves, by the value the
+    #                                 row holds. Rows written before the
+    #                                 first-seen migration have none, and
+    #                                 aren't counted. nil when the store
+    #                                 doesn't keep first exposures (optional;
+    #                                 the default).
     #
     # The write path (StandardFlags::Operations) calls `write`, which runs
     # its block in one transaction and yields a store-specific transaction
@@ -220,6 +248,13 @@ module StandardFlags
         false
       end
 
+      # Whether rules keep a description and a weight history (the
+      # experiment columns). A store that answers false can't take
+      # SetDescription, and keeps no weight history.
+      def experiment_columns?
+        false
+      end
+
       def after_rollback
         nil
       end
@@ -236,12 +271,28 @@ module StandardFlags
         raise StoreError, "#{self.class} does not keep exposures"
       end
 
+      def exposure_scope(_rule_id, _epoch)
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def count_exposures(_rule_id, epoch:, since: nil, before: nil) # rubocop:disable Lint/UnusedMethodArgument
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def weight_history(_rule_id)
+        []
+      end
+
       def reconcile_exposures(_keys = nil)
         raise StoreError, "#{self.class} does not keep exposures"
       end
 
       def purge_exposures(_cutoffs)
         raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def first_seen_counts(rule_id:, epoch:, since:, before: nil) # rubocop:disable Lint/UnusedMethodArgument
+        nil
       end
     end
   end
