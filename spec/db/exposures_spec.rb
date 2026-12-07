@@ -216,7 +216,7 @@ RSpec.describe "the exposure ledger on Postgres", :db do
 
     it "never lets a failing cleanup break the host's rollback" do
       warm!
-      allow(StandardFlags::Memo).to receive(:delete).and_raise(IOError)
+      allow(StandardFlags::Memo).to receive(:clear!).and_raise(IOError)
       expect do
         unit_of_work do
           models::Record.transaction do
@@ -226,6 +226,34 @@ RSpec.describe "the exposure ledger on Postgres", :db do
         end
       end.to output(/exposure rollback cleanup failed: IOError/).to_stderr
       expect(models::Exposure.count).to eq(0)
+    end
+
+    it "claims again for a context that only read the rolled-back claim inside the transaction" do
+      warm!
+      ios = for_account(1, client: { platform: "ios" })
+      unit_of_work do
+        models::Record.transaction do
+          StandardFlags.variant(:home_hero, for: for_account(1))
+          expect(StandardFlags.peek(:home_hero, for: ios).value).to eq(hashed(1))
+          raise ActiveRecord::Rollback
+        end
+        expect(StandardFlags.evaluate(:home_hero, for: ios).exposure).to eq(:fresh)
+      end
+      expect(models::Exposure.count).to eq(1)
+    end
+
+    it "claims again on a single ask (not a batch) and for a unit first read inside the transaction" do
+      warm!
+      unit_of_work do
+        models::Record.transaction do
+          expect(StandardFlags.peek(:home_hero, for: for_account(2)).exposure).to be_nil
+          expect(StandardFlags.evaluate(:home_hero, for: for_account(2)).exposure).to eq(:fresh)
+          expect(StandardFlags.peek(:home_hero, for: for_account(2)).value).to eq(hashed(2))
+          raise ActiveRecord::Rollback
+        end
+        expect(StandardFlags.evaluate(:home_hero, for: for_account(2)).exposure).to eq(:fresh)
+      end
+      expect(models::Exposure.pluck(:unit_key)).to eq([ "2" ])
     end
 
     it "keeps the claim memo when the host commits" do
@@ -261,6 +289,24 @@ RSpec.describe "the exposure ledger on Postgres", :db do
       expect(StandardFlags.evaluate(:logged_checkout, for: for_account(1)).exposure).to eq(:existing)
       expect(counts(:logged_checkout)).to eq("1" => { "off" => 0, "on" => 1 })
       expect(models::Exposure.pluck(:value)).to eq(%w[on])
+    end
+
+    it "never deadlocks two purges of the same stopped rule" do
+      stopped = rule!(:logged_checkout, status: "stopped", stop_value: "on")
+      old = Time.now.utc - (10 * 86_400)
+      (1..20).each do |n|
+        models::Exposure.create!(rule_id: stopped.id, epoch: 1, unit: "account", unit_key: n.to_s, value: "on", exposed_at: old)
+      end
+      barrier = Concurrent::CyclicBarrier.new(2)
+      allow(models::Exposure).to receive(:where).and_wrap_original do |original, *args, **kwargs|
+        barrier.wait(1) # both purges hold their rule lock before deleting, if the lock lets them
+        original.call(*args, **kwargs)
+      end
+      results = Array.new(2) do
+        Thread.new { models::Record.connection_pool.with_connection { store.purge_exposures(logged_checkout: Time.now.utc) } }
+      end.map(&:value)
+      expect(results.map { |r| r[:logged_checkout] }.sort).to eq([ 0, 20 ])
+      expect(counts(:logged_checkout)).to eq({})
     end
 
     it "reconciles counts that drifted, per epoch, and reads them back" do

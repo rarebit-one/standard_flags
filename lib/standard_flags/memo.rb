@@ -68,11 +68,6 @@ module StandardFlags
         store&.key?(key) || false
       end
 
-      # Drops `key` when a unit of work is open; a no-op otherwise.
-      def delete(key)
-        store&.delete(key)
-      end
-
       # Stores `value` under `key` when a unit of work is open; a no-op
       # otherwise. Used to preload many entries with one query.
       def write(key, value)

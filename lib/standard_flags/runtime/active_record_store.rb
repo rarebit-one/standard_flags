@@ -220,13 +220,15 @@ module StandardFlags
         end
       end
 
-      # Each rule in its own transaction: a share lock on the rule row (so a
-      # Start waits for the purge), and only while it is stopped.
+      # Each rule in its own transaction, holding the rule row FOR UPDATE
+      # from the start (so a Start, a claim or another purge waits for it;
+      # a share lock upgraded for the recount would let two purges
+      # deadlock), and only while it is stopped.
       def purge_exposures(cutoffs)
         guard("exposure purge") do
           cutoffs.each_with_object({}) do |(key, before), deleted|
             Models::Record.transaction(requires_new: true) do
-              id = Models::Rule.where(key: key.to_s, status: "stopped").lock("FOR SHARE").pick(:id)
+              id = Models::Rule.where(key: key.to_s, status: "stopped").lock.pick(:id)
               next unless id
 
               deleted[key.to_sym] = Models::Exposure.where(rule_id: id, exposed_at: ...before).delete_all

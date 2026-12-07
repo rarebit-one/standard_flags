@@ -190,7 +190,7 @@ module StandardFlags
         entries = writes.map { |_, indexes| candidate_at(indexes).then { |c| [ c.unit_key, c.value ] } }
         written = Runtime.store.claim_exposures(rule_id: first.rule_id, epoch: first.epoch, unit: first.unit,
                                                 entries: entries, replace: !first.sticky)
-        forget_on_rollback(writes, written)
+        forget_on_rollback(written)
         lost = []
         writes.each do |key, indexes|
           candidate = candidate_at(indexes)
@@ -209,17 +209,13 @@ module StandardFlags
       end
 
       # A claim inside a host transaction is undone if that transaction
-      # rolls back, so the memos that remember it (the claim, and the unit's
-      # exposures) are dropped then too: the next ask in the unit of work
-      # claims again, rather than reporting an exposure that isn't there.
-      def forget_on_rollback(writes, written)
-        return if written.empty?
-
-        forgotten = writes.filter_map do |key, indexes|
-          candidate = candidate_at(indexes)
-          [ key, [ Runtime::EXPOSURES_MEMO, candidate.unit, candidate.unit_key ] ] if written.key?(candidate.unit_key)
-        end.flatten(1)
-        Runtime.store.after_rollback { forgotten.each { |memo_key| Memo.delete(memo_key) } }
+      # rolls back, so the unit of work's memo is dropped then too. Not
+      # just the claim's entries: anything read inside the transaction
+      # after the claim (another context's evaluation, a payload) saw the
+      # row, and would report an exposure that isn't there. The next ask
+      # claims again.
+      def forget_on_rollback(written)
+        Runtime.store.after_rollback { Memo.clear! } unless written.empty?
       end
 
       def claimed(key, indexes, candidate)
@@ -248,10 +244,14 @@ module StandardFlags
         value = @definition.value_from_wire(winner.value)
         return failed(key, indexes) if value.equal?(Parser::INVALID)
 
-        resolution, memo_key = @pending[indexes.first]
-        served = Evaluation.build(@definition, value, reason: Reason::SPLIT, rule_id: resolution.evaluation.rule_id)
+        served = Evaluation.build(@definition, value, reason: Reason::SPLIT, rule_id: resolution_at(indexes).evaluation.rule_id)
         Runtime.remember_exposure(winner)
-        Memo.write(memo_key, Evaluator::Resolution.new(served, resolution.candidate.with(value: winner.value, existing: true)))
+        # Every context in the group, so a later peek with any of them
+        # serves what the ledger holds.
+        indexes.each do |index|
+          resolution, memo_key = @pending[index]
+          Memo.write(memo_key, Evaluator::Resolution.new(served, resolution.candidate.with(value: winner.value, existing: true)))
+        end
         settle(key, indexes, served.with(exposure: :existing))
       end
 

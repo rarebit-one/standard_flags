@@ -306,6 +306,21 @@ RSpec.describe StandardFlags::Exposures do
       expect(rows).to eq([ [ id.to_s, "privacy", 1 ] ])
     end
 
+    it "serves the winner to every context of a unit in a lost batch claim, peeks included" do
+      ios = for_account(id, client: { platform: "ios" })
+      android = for_account(id, client: { platform: "android" })
+      allow(store).to receive(:claim_exposures).and_wrap_original do |original, **args|
+        store.put_exposure(:home_hero, unit: :account, unit_key: id.to_s, value: "privacy")
+        original.call(**args)
+      end
+      unit_of_work do
+        found = StandardFlags.evaluations(:home_hero, for: [ ios, android ])
+        expect(found.values.map(&:value)).to eq(%w[privacy privacy])
+        expect([ StandardFlags.peek(:home_hero, for: ios).value, StandardFlags.peek(:home_hero, for: android).value ])
+          .to eq(%w[privacy privacy])
+      end
+    end
+
     it "serves the fail value when the winner's row can't be read back, or holds a value the flag can't take" do
       allow(store).to receive(:claim_exposures).and_return({})
       expect(StandardFlags.evaluate(:home_hero, for: for_account(id))).to have_attributes(value: "control", error_code: "GENERAL")

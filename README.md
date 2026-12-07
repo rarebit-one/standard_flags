@@ -671,9 +671,9 @@ reports `:existing`. Inside a host transaction the claim runs in a
 savepoint and commits or rolls back with the transaction. It holds the rule
 row's lock until then, so don't ask for variants inside long transactions.
 A claim the host rolls back (its transaction, or a savepoint around the
-claim) is forgotten with it: the next ask, even in the same unit of work,
-claims again and is `fresh?` again, so its `exposure.standard_flags` event
-fires twice.
+claim) is forgotten with it: the unit of work's memo is dropped, so the
+next ask, even in the same unit of work and with any context, claims again
+and is `fresh?` again, and its `exposure.standard_flags` event fires twice.
 
 **Failures.** If the claim can't be written, or the unit's exposure can't
 be read, the flag serves its `fail:` value (an experiment's first variant)

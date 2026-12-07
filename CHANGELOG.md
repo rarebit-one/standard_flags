@@ -48,8 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Evaluation#exposure`** (`:fresh`, `:existing` or nil) and
   `Evaluation#fresh?`, for funnel stamping. Claims are memoised per unit
   of work; a second ask in it reports `:existing`. A claim the host
-  transaction (or a savepoint around it) rolls back is forgotten with it,
-  so the next ask claims again.
+  transaction (or a savepoint around it) rolls back is forgotten with it
+  (the unit of work's memo is dropped), so the next ask claims again.
 - **`StandardFlags.variants(key, for: units)`** and
   **`StandardFlags.evaluations`**: many units of one flag in at most four
   queries (memberships when needed, exposures, a rule lock and one claim).
