@@ -11,6 +11,19 @@ module StandardFlags
   module Memo
     KEY = :standard_flags_memo
 
+    # The memo itself. Its keys include unit keys (memberships, exposures,
+    # evaluations per unit), so it never prints its entries.
+    class Store < Hash
+      def inspect
+        "#<StandardFlags::Memo::Store #{size} entries>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(q)
+        q.text(inspect)
+      end
+    end
+
     # Registered with `app.executor.register_hook`. `complete` also runs
     # the runtime rules' end-of-work step (Runtime.unit_of_work_complete!),
     # which writes last_evaluated_at when it is due.
@@ -28,7 +41,7 @@ module StandardFlags
 
     class << self
       def start!
-        ActiveSupport::IsolatedExecutionState[KEY] = {}
+        ActiveSupport::IsolatedExecutionState[KEY] = Store.new
       end
 
       def stop!
@@ -43,6 +56,20 @@ module StandardFlags
         store&.clear
       end
 
+      # Runs the block inside a unit of work: the current one, or one opened
+      # for the block and closed after it (a batch read outside a request or
+      # job).
+      def open
+        return yield if active?
+
+        start!
+        begin
+          yield
+        ensure
+          stop!
+        end
+      end
+
       def fetch(key)
         memo = store
         return yield unless memo
@@ -52,6 +79,11 @@ module StandardFlags
 
       def key?(key)
         store&.key?(key) || false
+      end
+
+      # Drops `key` when a unit of work is open; a no-op otherwise.
+      def delete(key)
+        store&.delete(key)
       end
 
       # Stores `value` under `key` when a unit of work is open; a no-op

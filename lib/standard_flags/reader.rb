@@ -6,15 +6,25 @@ module StandardFlags
 
     attr_reader :registry, :context
 
-    def initialize(registry, context)
+    # `expose: false` makes every read a peek: what payload and OFREP builds
+    # use, so building a client's flags never records an exposure.
+    def initialize(registry, context, expose: true)
       @registry = registry
       @context = context
+      @expose = expose
     end
 
+    # Asking for a value: records the unit's exposure when the flag logs
+    # them (see StandardFlags::Exposures). `on?`, `mode`, `variant` and
+    # `enabled?` all ask.
     def evaluate(key)
+      Evaluator.evaluate(registry, key, context, expose: @expose)
+    end
+
+    # The same answer as `evaluate`, recording nothing.
+    def peek(key)
       Evaluator.evaluate(registry, key, context)
     end
-    alias peek evaluate
 
     def on?(key)
       evaluation = evaluate(key)

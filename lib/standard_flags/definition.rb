@@ -19,10 +19,10 @@ module StandardFlags
     COMMON_ATTRIBUTES = %i[owner description default env env_legacy_until inverted forbidden_in fail expose
                            min_client unit platform_default apply_at].freeze
     ATTRIBUTES = {
-      flag: COMMON_ATTRIBUTES + %i[remove_by final permanent bucketing],
+      flag: COMMON_ATTRIBUTES + %i[remove_by final permanent bucketing log_exposure],
       kill_switch: COMMON_ATTRIBUTES,
-      mode: COMMON_ATTRIBUTES + %i[preset values remove_by final permanent bucketing],
-      experiment: COMMON_ATTRIBUTES + %i[variants bucketing],
+      mode: COMMON_ATTRIBUTES + %i[preset values remove_by final permanent bucketing log_exposure],
+      experiment: COMMON_ATTRIBUTES + %i[variants bucketing sticky],
       compat: COMMON_ATTRIBUTES + %i[remove_by until_clients]
     }.freeze
 
@@ -46,7 +46,7 @@ module StandardFlags
 
     attr_reader :key, :kind, :owner, :description, :env, :inverted, :forbidden_in,
                 :expose, :exposure, :min_client, :unit, :remove_by, :final, :values, :variants, :permanent,
-                :bucketing, :until_clients, :env_legacy_until, :apply_at
+                :bucketing, :until_clients, :env_legacy_until, :apply_at, :sticky, :log_exposure
 
     def initialize(kind, key, attributes)
       @kind = kind.to_sym
@@ -74,6 +74,21 @@ module StandardFlags
 
     def kill_switch?
       kind == :kill_switch
+    end
+
+    # Whether a running rule's split records the units it serves in the
+    # exposure ledger: every experiment, and a flag or mode declared
+    # `log_exposure: true`.
+    def logs_exposures?
+      experiment? || log_exposure
+    end
+
+    # Whether a unit keeps the value its first exposure recorded: an
+    # experiment, unless declared `sticky: false`. The ledger is read before
+    # the unit is hashed, so weight changes and ramps never move an exposed
+    # unit. Flags and modes that log exposures are never sticky.
+    def sticky?
+      experiment? && sticky
     end
 
     # A `flag` or `mode` declared `permanent: true`: a standing switch (an
@@ -266,6 +281,8 @@ module StandardFlags
       @bucketing = normalize_bucketing(attributes[:bucketing])
       @platform_default = normalize_platform_default(attributes[:platform_default])
       @apply_at = normalize_apply_at(attributes[:apply_at])
+      @sticky = experiment? ? attributes.fetch(:sticky, true) : false
+      @log_exposure = attributes.fetch(:log_exposure, false)
     end
 
     def pick_default(declared, env_name)
@@ -281,6 +298,13 @@ module StandardFlags
       validate_env!
       validate_forbidden_in!
       fail!("bucketing: needs a unit: to bucket") if bucketing && unit.nil?
+      validate_exposure!
+    end
+
+    def validate_exposure!
+      fail!("sticky: must be true or false") unless [ true, false ].include?(sticky)
+      fail!("log_exposure: must be true or false") unless [ true, false ].include?(log_exposure)
+      fail!("log_exposure: needs a unit: to record exposures for") if log_exposure && unit.nil?
     end
 
     # Flags must declare a lifecycle: remove_by: and final:, or permanent:.

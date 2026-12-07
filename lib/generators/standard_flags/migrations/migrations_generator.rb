@@ -5,8 +5,9 @@ module StandardFlags
   module Generators
     # `rails g standard_flags:migrations` writes the migrations for runtime
     # rules: one creating the runtime-rule tables (rules, cohorts,
-    # memberships and the single-row state), and one creating the compat
-    # stats table (config.track_compat). Keys are UUIDs when the app
+    # memberships and the single-row state), one creating the compat stats
+    # table (config.track_compat), and one creating the exposure ledger
+    # (experiments and `log_exposure:` flags). Keys are UUIDs when the app
     # generates UUID primary keys.
     #
     # Each is skipped when a migration with the same name already exists, or
@@ -19,10 +20,12 @@ module StandardFlags
 
       MIGRATION_NAME = "create_standard_flags_tables".freeze
       COMPAT_MIGRATION_NAME = "create_standard_flags_compat_stats".freeze
-      MIGRATION_NAMES = [ MIGRATION_NAME, COMPAT_MIGRATION_NAME ].freeze
+      EXPOSURES_MIGRATION_NAME = "create_standard_flags_exposures".freeze
+      MIGRATION_NAMES = [ MIGRATION_NAME, COMPAT_MIGRATION_NAME, EXPOSURES_MIGRATION_NAME ].freeze
       # The table each migration creates (the first of several, for the
       # runtime-rule tables).
-      TABLES = { MIGRATION_NAME => "standard_flags_rules", COMPAT_MIGRATION_NAME => "standard_flags_compat_stats" }.freeze
+      TABLES = { MIGRATION_NAME => "standard_flags_rules", COMPAT_MIGRATION_NAME => "standard_flags_compat_stats",
+                 EXPOSURES_MIGRATION_NAME => "standard_flags_exposures" }.freeze
 
       class_option :check_tables, type: :boolean, default: true,
                                   desc: "Skip a migration whose table already exists in the database"

@@ -15,10 +15,33 @@ module StandardFlags
   # Runtime rules sit below the pin, so an ENV pin keeps beating the
   # database and works with it down. See Runtime::Resolver.
   module Resolvers
-    Request = Data.define(:registry, :definition, :context, :env_name, :env) do
+    # `trail` (a Trail, or nil) is where the runtime layer leaves what the
+    # exposure ledger should record for this evaluation.
+    Request = Data.define(:registry, :definition, :context, :env_name, :env, :trail) do
+      def initialize(trail: nil, **attributes)
+        super
+      end
+
       # The code default for this environment and the context's client.
       def code_default
         definition.default_for(env_name, context.client.platform)
+      end
+    end
+
+    # Filled in by Runtime::Resolver: `candidate`, when a running rule's
+    # split decided a flag that logs exposures (a Runtime::Candidate, or
+    # nil); `ledger`, the `[rule id, unit key]` whose exposure row the
+    # evaluation read or would record (or nil), so the memo can drop it when
+    # that row changes.
+    Trail = Struct.new(:candidate, :ledger) do
+      # `ledger` holds a unit key: never printed.
+      def inspect
+        "#<StandardFlags::Resolvers::Trail candidate=#{candidate.inspect}#{" ledger_rule=#{ledger.first.inspect}" if ledger}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(q)
+        q.text(inspect)
       end
     end
 

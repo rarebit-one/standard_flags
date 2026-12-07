@@ -26,7 +26,7 @@ module StandardFlags
     Rule = Data.define(
       :id, :key, :status, :hash_version, :salt, :percentage_bps, :rollout_value, :variant_weights,
       :fallthrough_value, :stop_value, :conditions, :cohorts, :member_count, :lock_version, :full_since,
-      :last_evaluated_at, :updated_at
+      :last_evaluated_at, :updated_at, :exposure_epoch
     ) do
       def self.build(**attributes)
         new(
@@ -46,7 +46,8 @@ module StandardFlags
           lock_version: attributes.fetch(:lock_version, 0).to_i,
           full_since: attributes[:full_since],
           last_evaluated_at: attributes[:last_evaluated_at],
-          updated_at: attributes[:updated_at]
+          updated_at: attributes[:updated_at],
+          exposure_epoch: (attributes[:exposure_epoch] || 1).to_i
         )
       end
 
@@ -173,6 +174,24 @@ module StandardFlags
 
       # pp and IRB's inspector would otherwise print every member. `to_h`
       # still includes the unit key.
+      def pretty_print(q)
+        q.text(inspect)
+      end
+    end
+
+    # One row of the exposure ledger: the value `rule_id`'s split served
+    # `unit_key` in `epoch`, first at `exposed_at`.
+    Exposure = Data.define(:rule_id, :epoch, :unit, :unit_key, :value, :exposed_at) do
+      def initialize(exposed_at: nil, **attributes)
+        super
+      end
+
+      # Keeps unit keys out of logs and consoles, as Membership does.
+      def inspect
+        "#<StandardFlags::Runtime::Exposure unit=#{unit} rule_id=#{rule_id.inspect} epoch=#{epoch} value=#{value.inspect}>"
+      end
+      alias_method :to_s, :inspect
+
       def pretty_print(q)
         q.text(inspect)
       end

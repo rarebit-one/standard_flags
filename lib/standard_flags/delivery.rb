@@ -113,7 +113,7 @@ module StandardFlags
       return empty(audience) unless declared?(audience)
 
       only = only&.to_s
-      reader = Reader.new(registry, context)
+      reader = Reader.new(registry, context, expose: false)
       client = context.client
       entries = registry.wires(audience).filter_map do |wire, definition|
         next if only && wire != only

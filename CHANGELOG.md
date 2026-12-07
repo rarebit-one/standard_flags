@@ -7,6 +7,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Run the migrations generator and migrate.** `bin/rails g
+  standard_flags:migrations` now adds a third, additive migration:
+  `standard_flags_exposures`, plus `exposure_epoch` and `exposure_counts`
+  on `standard_flags_rules`. Until it runs, experiments serve exactly as
+  in 0.5.0 (hashed on every read, nothing recorded), rules still load, and
+  the health check warns if any flag logs exposures.
+- **Once migrated, running experiments start recording exposures and
+  become sticky.** Asking for a variant (`variant`, `evaluate`, `on?`,
+  `mode`, the guards, the OpenFeature provider) claims the unit's exposure:
+  two extra statements the first time per unit (a lock on the rule row,
+  then the claim), and one indexed read per unit per unit of work while an
+  experiment or `log_exposure:` flag has a running rule. Declare `sticky: false` on an experiment to keep re-hashing.
+- **A missing unit key on a split that gives one value all 10,000** (and
+  no segments) now serves that value (`SPLIT`, rule `variants`) instead of
+  the fallthrough or code default with `TARGETING_KEY_MISSING`.
+- `StandardFlags::Evaluation` gains a member, `exposure`, so
+  `Evaluation#to_h` and the sampled `evaluate.standard_flags` payload carry
+  `exposure:` (nil unless asking recorded one). Code that builds an
+  Evaluation with `new` needs no change: `exposure` defaults to nil.
+
+### Added
+
+- **The exposure ledger.** `standard_flags_exposures` records each unit a
+  running rule's split exposed: rule, epoch, unit, unit key, value and
+  `exposed_at`, unique on (rule, epoch, unit key). The rule row keeps
+  `exposure_epoch` and the derived `exposure_counts`
+  (`{ "epoch" => { value => units } }`).
+- **Sticky experiments.** An experiment reads the unit's exposure in the
+  rule's current epoch before hashing, and serves the recorded variant, so
+  weight changes and ramps never move an exposed unit. `sticky: false`
+  opts out.
+- **First-writer-wins claims.** The rule row is locked first, so claimers
+  on one rule queue instead of deadlocking and the counts stay exact; then
+  one statement inserts the unit's rows in unit key order (`ON CONFLICT DO
+  NOTHING`) and bumps the rule's counts, in a savepoint inside a host
+  transaction. A loser reads the winner's value back and serves it.
+- **`Evaluation#exposure`** (`:fresh`, `:existing` or nil) and
+  `Evaluation#fresh?`, for funnel stamping. Claims are memoised per unit
+  of work; a second ask in it reports `:existing`. A claim the host
+  transaction (or a savepoint around it) rolls back is forgotten with it
+  (the unit of work's memo is dropped), so the next ask claims again.
+  Memoised answers stay in step per unit: recording, replacing or adopting
+  a unit's row drops every memoised answer for that rule and unit, in any
+  context, and a failed claim makes every context of the unit serve the
+  fail value for the rest of the unit of work.
+- **`StandardFlags.variants(key, for: units)`** and
+  **`StandardFlags.evaluations`**: many units of one flag in at most four
+  queries (memberships when needed, exposures, a rule lock and one claim).
+  Items may be records, keys, Contexts or Hashes of actors; contexts of one
+  unit served different values are recorded in order, each transition kept
+  (a value recurring after another is recorded again).
+- **`log_exposure: true`** on `flag` and `mode`: records the units a
+  running rule's percentage or weights decide (inside and outside the
+  percentage) with the value served. Experiments, sticky or not, record
+  only units inside the percentage. Never sticky: a unit's row changes
+  only when its value does.
+- **`Reader.new(registry, context, expose: false)`**, and `Reader#peek` is
+  now its own method that never records.
+- **`flags:exposures:reconcile [KEYS=]`** rebuilds exposure counts from
+  the ledger. **`flags:exposures:purge`** and `PurgeJob` delete exposures
+  past **`config.exposure_retention`** (nil by default, seconds, or
+  `call(key)`), stopped rules only: never a running or paused rule's.
+- **The `log_exposure` RSpec matcher**:
+  `expect { ... }.to log_exposure(:home_hero, value: "savings").times(1)`.
+- Events `exposure.standard_flags` (key, unit, value, epoch; never the
+  unit key), `exposures_reconciled.standard_flags` and
+  `exposures_purged.standard_flags`.
+- Store interface: `exposures?`, `exposures`, `claim_exposures`,
+  `exposure_counts`, `reconcile_exposures` and `purge_exposures`, all
+  optional. A store without them (`exposures?` false) keeps the 0.5.0
+  behaviour. `MemoryStore` keeps a ledger, with `put_exposure` and
+  `exposure_rows` for specs.
+- Conformance: `runtime/exposures.json` (21 cases), with fixture schema
+  support for `exposures`, `read`, `expected.exposure`,
+  `expected_exposures`, a rule's `exposure_epoch`, and the `sticky` and
+  `log_exposure` flag attributes.
+
+### Changed
+
+- The prepared-statements-off health warning names exposure lookups too.
+- Payload and OFREP builds (`StandardFlags.payload`, `Delivery`) read
+  through `Reader.new(..., expose: false)`, so building a client's flags
+  never records an exposure.
+
 ## [0.5.0] - 2026-12-07
 
 ### Upgrade notes

@@ -33,6 +33,47 @@ module StandardFlags
     # Optionally, `warnings` returns strings for the health check (a
     # configuration that exposes unit keys, say).
     #
+    # The exposure ledger (experiments, and flags declared `log_exposure:`)
+    # is optional. A store without it answers `exposures?` false, and those
+    # flags then serve as they did before the ledger: hashed every time,
+    # recording nothing.
+    #
+    # * exposures?                  — whether the ledger can be read and
+    #                                 written (its table exists).
+    # * exposures(unit, unit_keys, rule_ids)
+    #                               — every Exposure of those unit keys of
+    #                                 one unit on those rules, any epoch, in
+    #                                 one read.
+    # * claim_exposures(rule_id:, epoch:, unit:, entries:, replace:)
+    #                               — records `entries` (`[[unit_key,
+    #                                 value], ...]`, unit keys unique) for one
+    #                                 rule and epoch in one statement, and
+    #                                 bumps the rule's exposure counts in the
+    #                                 same statement (or savepoint). A unit
+    #                                 that already has a row keeps it (the
+    #                                 first writer wins), unless `replace`
+    #                                 is true and its value differs, when the
+    #                                 row takes the new value. Returns `{
+    #                                 unit_key => value }` for the rows it
+    #                                 wrote.
+    # * exposure_counts(keys)       — `{ key => { "epoch" => { value =>
+    #                                 count } } }` for those rules.
+    # * reconcile_exposures(keys)   — rebuilds those rules' counts (every
+    #                                 rule when nil) from the ledger; returns
+    #                                 `[[key, before, after], ...]` for the
+    #                                 rules whose counts changed.
+    # * after_rollback { }          — runs the block if the host transaction
+    #                                 the last claim ran inside rolls back
+    #                                 (so the claim is gone); never when it
+    #                                 commits, or when there is none. A
+    #                                 store without host transactions never
+    #                                 runs it.
+    # * purge_exposures(cutoffs)    — `cutoffs` is `{ key => Time }`: deletes
+    #                                 each rule's exposures older than its
+    #                                 time, only while the rule is stopped
+    #                                 (checked under a lock), and rebuilds
+    #                                 its counts. Returns `{ key => deleted }`.
+    #
     # The write path (StandardFlags::Operations) calls `write`, which runs
     # its block in one transaction and yields a store-specific transaction
     # object with these methods. Anything the block raises rolls the whole
@@ -173,6 +214,34 @@ module StandardFlags
 
       def warnings
         []
+      end
+
+      def exposures?
+        false
+      end
+
+      def after_rollback
+        nil
+      end
+
+      def exposures(_unit, _unit_keys, _rule_ids)
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def claim_exposures(rule_id:, epoch:, unit:, entries:, replace:) # rubocop:disable Lint/UnusedMethodArgument
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def exposure_counts(_keys)
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def reconcile_exposures(_keys = nil)
+        raise StoreError, "#{self.class} does not keep exposures"
+      end
+
+      def purge_exposures(_cutoffs)
+        raise StoreError, "#{self.class} does not keep exposures"
       end
     end
   end

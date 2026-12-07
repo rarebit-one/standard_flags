@@ -1,0 +1,28 @@
+# The exposure ledger for StandardFlags: one row per unit a rule's split
+# exposed, per epoch. Experiments read it before hashing, so a unit keeps
+# the variant it was first served. Additive: apps that already ran
+# create_standard_flags_tables get this table and two rule columns.
+class CreateStandardFlagsExposures < ActiveRecord::Migration<%= migration_version %>
+  def change
+    # The current epoch (exposures from other epochs are ignored) and the
+    # derived count of exposed units, { "epoch" => { "value" => count } },
+    # kept by each claim and rebuilt by flags:exposures:reconcile.
+    add_column :standard_flags_rules, :exposure_epoch, :integer, null: false, default: 1
+    add_column :standard_flags_rules, :exposure_counts, :jsonb, null: false, default: {}
+
+    # The first writer for (rule, epoch, unit key) wins; later claims read
+    # its value back.
+    create_table :standard_flags_exposures<%= table_options %> do |t|
+      t.references :rule, type: <%= foreign_key_type %>, null: false, index: false,
+        foreign_key: { to_table: :standard_flags_rules }
+      t.integer :epoch, null: false
+      t.string :unit, null: false
+      t.string :unit_key, null: false
+      t.string :value, null: false
+      t.datetime :exposed_at, null: false
+
+      t.index %i[rule_id epoch unit_key], unique: true, name: "index_standard_flags_exposures_claim"
+      t.index %i[unit unit_key], name: "index_standard_flags_exposures_lookup"
+    end
+  end
+end

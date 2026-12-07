@@ -51,7 +51,8 @@ lib/standard_flags/
 ├── parser.rb                       # The one strict ENV parser
 ├── env_pin.rb                      # Side-effect-free scan of canonical + legacy variables
 ├── resolvers.rb                    # The evaluation chain (override, guard, pin, default)
-├── evaluator.rb                    # Memo, per-flag error isolation, unknown keys
+├── evaluator.rb                    # Memo, per-flag error isolation, unknown keys; asking vs peeking
+├── exposures.rb                    # The exposure ledger's read path: claims, batch variants
 ├── reader.rb / snapshot.rb         # Typed reads; frozen snapshot
 ├── evaluation.rb / reason.rb       # OpenFeature-shaped result, reasons, error codes
 ├── mode.rb / sensor.rb             # Mode value object; sensor helper
@@ -101,9 +102,12 @@ spec/fixtures/kotlin/               # Snapshot of standard_flags:kotlin output (
 - **Only operations write runtime rules.** Every change goes through
   `StandardFlags::Operations` (authorise, refuse pins, lock, validate, bump
   the revision, audit). Validate on write, never on read.
-- **Unit keys never leave the memberships table.** No unit key in a Result,
-  an audit row, a notification, a log line or an error report; membership
-  changes record the unit, the value and counts. Store errors carry only the
+- **Only asking records exposures.** `variant`/`evaluate`/`on?` claim an
+  experiment's (or `log_exposure:` flag's) exposure; `peek`, payloads,
+  OFREP, snapshots and operator tools read the ledger but never write it.
+- **Unit keys never leave the memberships and exposures tables.** No unit
+  key in a Result, an audit row, a notification, a log line or an error
+  report; membership changes record the unit, the value and counts. Store errors carry only the
   error class. Operator surfaces (MCP tools, the admin page) mask them
   (`•••4567`); only an audited reveal shows them.
 

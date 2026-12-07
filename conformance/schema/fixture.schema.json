@@ -381,6 +381,14 @@
             "live",
             "launch"
           ]
+        },
+        "sticky": {
+          "description": "On an experiment: whether a unit keeps the value its first exposure recorded (default true).",
+          "type": "boolean"
+        },
+        "log_exposure": {
+          "description": "On a flag or mode: record the units its split serves in the exposure ledger (never sticky).",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -553,6 +561,14 @@
             "string",
             "null"
           ]
+        },
+        "exposure": {
+          "description": "What the read recorded: fresh, existing, or null.",
+          "enum": [
+            "fresh",
+            "existing",
+            null
+          ]
         }
       },
       "additionalProperties": false
@@ -605,6 +621,10 @@
         },
         "hash_version": {
           "type": "integer"
+        },
+        "exposure_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "additionalProperties": false
@@ -675,6 +695,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/membership"
+          }
+        },
+        "exposures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exposure"
           }
         }
       }
@@ -774,8 +800,40 @@
               "rules": true,
               "cohorts": true,
               "memberships": true,
+              "exposures": true,
+              "read": {
+                "description": "How the value is read: evaluate (asking, the default) or peek (records nothing).",
+                "enum": [
+                  "evaluate",
+                  "peek"
+                ]
+              },
               "expected": {
                 "$ref": "#/$defs/evaluation_expected"
+              },
+              "expected_exposures": {
+                "description": "The flag's exposure rows after the read, in any order.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "unit_key",
+                    "value",
+                    "epoch"
+                  ],
+                  "properties": {
+                    "unit_key": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    },
+                    "epoch": {
+                      "type": "integer"
+                    }
+                  },
+                  "additionalProperties": false
+                }
               }
             },
             "additionalProperties": false
@@ -1911,6 +1969,35 @@
           }
         }
       }
+    },
+    "exposure": {
+      "description": "One row of the exposure ledger: the value a rule's split served one unit key in one epoch (the rule's current one when absent).",
+      "type": "object",
+      "required": [
+        "rule",
+        "unit",
+        "unit_key",
+        "value"
+      ],
+      "properties": {
+        "rule": {
+          "$ref": "#/$defs/flag_key"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "unit_key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

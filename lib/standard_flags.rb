@@ -29,6 +29,7 @@ require "standard_flags/bucket"
 require "standard_flags/runtime"
 require "standard_flags/resolvers"
 require "standard_flags/evaluator"
+require "standard_flags/exposures"
 require "standard_flags/reader"
 require "standard_flags/snapshot"
 require "standard_flags/sensor"
@@ -114,8 +115,9 @@ module StandardFlags
       reader(for: binding.local_variable_get(:for)).evaluate(key)
     end
 
-    # Same answer as `evaluate`. Experiments will record an exposure on
-    # `variant`/`evaluate` and not on `peek`.
+    # Same answer as `evaluate`, recording nothing: `variant`, `evaluate`
+    # and the other asking reads claim an experiment's exposure (and a
+    # `log_exposure:` flag's); `peek` only reads the ledger.
     def peek(key, for: nil)
       reader(for: binding.local_variable_get(:for)).peek(key)
     end
@@ -134,6 +136,23 @@ module StandardFlags
 
     def variant(key, for: nil)
       reader(for: binding.local_variable_get(:for)).variant(key)
+    end
+
+    # `{ item => variant }` for many units of one flag, claiming each unit's
+    # exposure as `variant` would, in at most four queries: memberships
+    # (only when the rule has members or cohorts), exposures, then a rule
+    # lock and one claim for every unit not yet exposed. Items are records
+    # or keys of the flag's unit, or Contexts / Hashes of actors (as `for:`
+    # takes them).
+    #
+    #   StandardFlags.variants(:home_hero, for: accounts) # => { account => "savings", ... }
+    def variants(key, for:)
+      evaluations(key, for: binding.local_variable_get(:for)).transform_values(&:variant)
+    end
+
+    # The same, as Evaluations (each with its `exposure`).
+    def evaluations(key, for:)
+      Exposures.evaluations(registry, key, binding.local_variable_get(:for))
     end
 
     def snapshot(for: nil)

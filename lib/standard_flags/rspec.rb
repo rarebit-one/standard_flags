@@ -22,6 +22,12 @@ require "standard_flags"
 #   with_cohort(:staff, unit: :account, members: [ a, b ])
 #   with_rule(:new_checkout, cohorts: { staff: true })
 #
+# Exposures (experiments, and `log_exposure:` flags) claimed by a block:
+#
+#   expect { StandardFlags.variant(:home_hero, for: account) }.to log_exposure(:home_hero)
+#   expect { visit root_path }.to log_exposure(:home_hero, value: "savings").times(1)
+#   expect { StandardFlags.peek(:home_hero, for: account) }.not_to log_exposure(:home_hero)
+#
 # A table proving a flag reads a legacy variable as the code it replaces did
 # (StandardFlags::Testing::LegacyEquivalence):
 #
@@ -65,6 +71,14 @@ module StandardFlags
       StandardFlags::Testing.cohort(key, unit: unit, members: members, expires_at: expires_at, archived: archived)
     end
 
+    # A block matcher: the block claimed at least one exposure of `key`
+    # (with `value:`, of that value; with `.times(n)`, exactly n). It counts
+    # `exposure.standard_flags` events, which fire for fresh claims only, so
+    # asking again for an exposed unit doesn't count.
+    def log_exposure(key, value: nil)
+      LogExposureMatcher.new(key, value: value)
+    end
+
     # Fails, printing the table, unless the flag answers as the old reader
     # (the block) does for every value of `var` in every environment. See
     # StandardFlags::Testing::LegacyEquivalence.
@@ -83,6 +97,67 @@ module StandardFlags
       return StandardFlags::Testing.with({ key => value }, kind: kind, &block) if block
 
       StandardFlags::Testing.override(key, value, kind: kind)
+    end
+  end
+
+  # See TestHelpers#log_exposure.
+  class LogExposureMatcher
+    EVENT = "exposure.standard_flags".freeze
+
+    def initialize(key, value:)
+      @key = key.to_sym
+      @value = value&.then { |v| StandardFlags::Runtime.wire(v) }
+      @count = nil
+    end
+
+    def times(count)
+      @count = count
+      self
+    end
+
+    def supports_block_expectations?
+      true
+    end
+
+    def matches?(block)
+      found = capture(block)
+      @count ? found == @count : found.positive?
+    end
+
+    def does_not_match?(block)
+      raise ArgumentError, "log_exposure(...).times is not supported with not_to" if @count
+
+      capture(block).zero?
+    end
+
+    def failure_message
+      "expected the block to log #{@count ? "#{@count} " : ''}#{description_of_exposure}, but it logged #{@found}" + others
+    end
+
+    def failure_message_when_negated
+      "expected the block not to log #{description_of_exposure}, but it logged #{@found}"
+    end
+
+    def description
+      "log #{description_of_exposure}"
+    end
+
+    private
+
+    def capture(block)
+      @events = []
+      callback = ->(*, payload) { @events << payload }
+      ActiveSupport::Notifications.subscribed(callback, EVENT) { block.call }
+      @found = @events.count { |payload| payload[:key] == @key && (@value.nil? || payload[:value] == @value) }
+    end
+
+    def description_of_exposure
+      "an exposure of :#{@key}#{" to #{@value.inspect}" if @value}"
+    end
+
+    def others
+      seen = @events.map { |payload| ":#{payload[:key]} = #{payload[:value].inspect}" }
+      seen.empty? ? " (no exposures at all)" : " (exposures: #{seen.join(', ')})"
     end
   end
 
