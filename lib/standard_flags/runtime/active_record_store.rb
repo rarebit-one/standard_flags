@@ -536,6 +536,7 @@ module StandardFlags
         def initialize
           @rules = {}
           @cohorts = {}
+          @created = []
         end
 
         # Raises if a swallowed error aborted the transaction (see write).
@@ -561,10 +562,22 @@ module StandardFlags
         end
 
         # ON CONFLICT DO NOTHING, then the locking read: two writers creating
-        # the same rule end up holding the one row in turn.
+        # the same rule end up holding the one row in turn. lock_version
+        # starts at the state revision (a plain read, so the state row is
+        # still locked last), so a rule created again after a clear never
+        # takes a revision the cleared one had.
         def create_rule(key, salt:, hash_version:)
-          Models::Rule.insert_all([ { key: key.to_s, salt: salt, hash_version: hash_version, status: "draft" } ], unique_by: :key)
+          seed = Models::State.pick(:revision) || 0
+          inserted = Models::Rule.insert_all([ { key: key.to_s, salt: salt, hash_version: hash_version, status: "draft",
+                                                 lock_version: seed } ], unique_by: :key, returning: :id)
+          @created << key.to_s unless inserted.rows.empty?
           lock_rule(key)
+        end
+
+        # Whether create_rule inserted the row, rather than finding one a
+        # concurrent writer had just created.
+        def created_rule?(key)
+          @created.include?(key.to_s)
         end
 
         # lock_version is ActiveRecord's optimistic-locking column, so

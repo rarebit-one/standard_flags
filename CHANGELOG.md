@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **A custom runtime store** should start a created rule's `lock_version`
+  at its current revision (`create_rule`; 0 only when there is none yet),
+  as both bundled stores now do, and may add `created_rule?(key)` to its
+  write transaction (whether this write's `create_rule` inserted the rule,
+  rather than returning one a concurrent writer had just created). A store
+  that keeps starting rules at 0 still works, with the 0.7.0 caveat that a
+  revision read before a ClearRule can match the rule created after it.
+  Without `created_rule?`, a concurrent writer's new rule takes
+  `expected_revision: 0`. The new cases in
+  `conformance/operations/write_path.json` check the revisions.
+- **New rules' revisions are no longer small.** A rule created by a write
+  starts at the store's revision, so its first `revision` is the store's
+  revision plus one rather than 1. Existing rules and rows are untouched (no
+  migration). Code that reads a rule's revision and passes it back as
+  `expected_revision` is unaffected; code that expected a new rule's first
+  revision to be 1 should read it from the Result instead.
+
+### Changed
+
+- **`expected_revision: 0` means "no stored rule".** It lets a write go
+  ahead only when that write creates the flag's rule; once a rule exists,
+  0 never matches it. That was already how a new rule (then at revision 0)
+  was checked; it now holds whatever revision the new rule starts at, and
+  a write that finds a rule a concurrent writer has just created checks
+  against that rule's revision. ImportExperiment's "no stored rule yet"
+  check uses the same test.
+
+### Fixed
+
+- **Revisions never repeat across a clear.** A rule created after
+  ClearRule starts its revisions at the store's revision, above every one
+  the cleared rule had, so an `expected_revision` read before the clear is
+  refused (`:stale_revision`) instead of matching the new rule. This
+  removes the 0.7.0 caveat "Revisions start again after a clear".
+
 ## [0.7.0] - 2026-12-08
 
 ### Upgrade notes

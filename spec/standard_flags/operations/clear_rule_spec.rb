@@ -55,11 +55,42 @@ RSpec.describe StandardFlags::Operations::ClearRule, ".call", :plans, registry: 
                                            reason: "spec")
     end
 
-    it "lets the next write create a new rule from scratch" do
-      clear(:global_banner)
+    it "lets the next write create a new rule from scratch, its revisions above every one the cleared rule had" do
+      clear(:global_banner, expected_revision: 2)
+      store_revision = store.revision
       result = op!(ops::SetValue, :global_banner, value: true)
-      expect(store.rule(:global_banner)).to have_attributes(status: "running", conditions: {}, lock_version: 1)
-      expect(result.value[:revision]).to eq(1)
+      expect(store.rule(:global_banner)).to have_attributes(status: "running", conditions: {}, lock_version: store_revision + 1)
+      expect(result.value[:revision]).to eq(store_revision + 1)
+      expect(store_revision + 1).to be > 2
+    end
+
+    it "never lets a revision read before the clear match the rule created after it" do
+      clear(:global_banner, expected_revision: 2)
+      op!(ops::SetValue, :global_banner, value: false)
+      [ 0, 1, 2 ].each do |stale|
+        result = op(ops::SetValue, :global_banner, value: true, expected_revision: stale)
+        expect(result.code).to eq(:stale_revision), "expected_revision #{stale}"
+      end
+      expect(store.rule(:global_banner).fallthrough_value).to eq("off")
+    end
+
+    it "checks a rule a concurrent writer created (created_rule? false) against its revision, not as no stored rule" do
+      clear(:global_banner, expected_revision: 2)
+      op!(ops::SetValue, :global_banner, value: false)
+      # As if the rule appeared between this write's lock_rule and create_rule.
+      allow(store).to receive(:write).and_wrap_original do |write, &block|
+        write.call { |tx| block.call(tx.tap { allow(tx).to receive(:lock_rule).and_return(nil) }) }
+      end
+      result = op(ops::SetValue, :global_banner, value: true, expected_revision: 0)
+      expect(result.code).to eq(:stale_revision)
+      expect(result.errors.join).to include("is at revision #{store.rule(:global_banner).lock_version}")
+    end
+
+    it "takes expected_revision: 0 as \"no stored rule\", so it creates the rule again after a clear" do
+      clear(:global_banner, expected_revision: 2)
+      expect(op(ops::SetValue, :global_banner, value: true, expected_revision: 2).code).to eq(:stale_revision)
+      expect(store.rule(:global_banner)).to be_nil
+      expect(op(ops::SetValue, :global_banner, value: true, expected_revision: 0)).to be_success
     end
 
     it "refuses a stale expected_revision, keeping the rule" do

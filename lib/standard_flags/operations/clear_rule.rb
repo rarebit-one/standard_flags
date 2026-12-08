@@ -46,10 +46,10 @@ module StandardFlags
     # exposure epoch 1 and with no weight history (it describes exposures
     # that were purged before the clear).
     #
-    # After a clear, the next write creates a new rule whose revisions start
-    # again from 0, so a revision read before the clear can match the new
-    # rule and pass `expected_revision`. Read the flag again after a clear
-    # before writing to it.
+    # After a clear, the next write creates a new rule, whose revisions start
+    # at the store's revision (above every one the cleared rule had), so a
+    # revision read before the clear never matches it. `expected_revision:
+    # 0` ("no stored rule") is what creates it again.
     #
     # `dry_run: true` takes the same lock and makes every check, then
     # changes nothing: no delete, no revision bump, no audit row, and

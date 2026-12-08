@@ -196,17 +196,28 @@ RSpec.describe "ClearRule on Postgres", :db, registry: proc {
     expect(purged.transform_values { |clears| clears.map(&:last) }).to eq(new_checkout: [ 1 ])
   end
 
+  it "starts a rule created again above the store revision, so no revision read before the clear matches it" do
+    op!(ops::SetValue, :global_banner, value: true)
+    op!(ops::SetConditions, :global_banner, platforms: %w[ios])
+    clear(:global_banner, expected_revision: 2)
+    store_revision = models::State.pick(:revision)
+    expect(op!(ops::SetValue, :global_banner, value: false, expected_revision: 0).value[:revision]).to eq(store_revision + 1)
+    expect([ 0, 1, 2 ].map { |stale| op(ops::SetValue, :global_banner, value: true, expected_revision: stale).code })
+      .to eq(%i[stale_revision stale_revision stale_revision])
+    expect(models::Rule.find_by!(key: "global_banner")).to have_attributes(fallthrough_value: "off", lock_version: store_revision + 1)
+  end
+
   it "ends the rule in AuditTrail: a restore after the clear clears the rule created since, before it creates it again" do
     op!(ops::SetValue, :global_banner, value: true)
     op!(ops::SetConditions, :global_banner, platforms: %w[ios])
     before_clear = checkpoint
     op!(ops::ClearRule, :global_banner)
     after_clear = checkpoint
-    op!(ops::SetValue, :global_banner, value: false)
+    revision = op!(ops::SetValue, :global_banner, value: false).value[:revision]
 
     trail = StandardFlags::AuditTrail.new
     expect([ trail.rule_states(Time.now)[:global_banner].values_at("fallthrough_value", "lock_version"),
-             trail.rule_states(after_clear)[:global_banner] ]).to eq([ [ "off", 1 ], StandardFlags::AuditTrail::CLEARED ])
+             trail.rule_states(after_clear)[:global_banner] ]).to eq([ [ "off", revision ], StandardFlags::AuditTrail::CLEARED ])
 
     restore = ->(at) { StandardFlags::Operations::Restore.call(at: at, keys: %w[global_banner], apply: true, reason: "spec") }
     expect(restore.call(after_clear)).to be_success

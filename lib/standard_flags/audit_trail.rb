@@ -28,10 +28,11 @@ module StandardFlags
     # timestamp still order correctly.
     #
     # A ClearRule row (`standard_flags.flag.cleared`, `after: nil`) ends the
-    # rule: a rule created again afterwards starts from lock_version 0, so
-    # rows from before the clear (a lower store_revision, which never goes
-    # back) are left out, and a rule cleared and not created again by `at`
-    # is CLEARED, "no stored rule then".
+    # rule: rows from before the clear (a lower store_revision, which never
+    # goes back) are left out, since a rule created again under 0.7.0
+    # started from lock_version 0 and they would outrank it (one created
+    # since starts above the store revision), and a rule cleared and not
+    # created again by `at` is CLEARED, "no stored rule then".
     def rule_states(at)
       rows = @log.where(event_type: RULE_EVENTS).where(occurred_at: ..at).reverse_chronological.pluck(:event_type, :metadata)
       rows = rows.filter_map do |event, metadata|

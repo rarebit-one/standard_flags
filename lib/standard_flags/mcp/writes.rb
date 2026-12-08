@@ -9,7 +9,7 @@ module StandardFlags
       COMMON = {
         key: { type: "string", description: "The flag key" },
         reason: { type: "string", description: "Why; written to the audit log" },
-        expected_revision: { type: "integer", description: "Refuse unless the rule is still at this revision (from get_flag)" }
+        expected_revision: { type: "integer", description: "Refuse unless the rule is still at this revision (from get_flag; 0: no stored rule yet)" }
       }.freeze
 
       class << self
@@ -110,8 +110,8 @@ module StandardFlags
                   "members (remove them first), and while it keeps removed memberships unless purge_membership_history: " \
                   "true deletes them too (a restore to before the clear then can't bring those members back). " \
                   "Also removes a leftover rule of a tombstoned or undeclared key. The audit row keeps the whole rule. " \
-                  "Revisions start again from 0 after a clear, so a revision read before one can match a rule " \
-                  "created since: read the flag again (get_flag) after a clear."
+                  "A rule created after the clear starts its revisions above the cleared rule's, so a revision read " \
+                  "before the clear never matches it."
       operation Operations::ClearRule
       arguments({ dry_run: { type: "boolean", description: "Check and show the rule that would be cleared; change nothing" },
                   purge_membership_history: { type: "boolean",

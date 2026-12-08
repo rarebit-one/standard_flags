@@ -67,9 +67,9 @@ module StandardFlags
       tool_name "get_flag"
       description "Show one feature flag: declaration, evaluated value, reason, rule_id and source " \
                   "(optionally for one unit key: needs flags:write and a reason; audited), ENV pin status " \
-                  "and the stored runtime rule with its revision (for expected_revision). After clear_rule, a new " \
-                  "rule's revisions start again from 0, so a revision read before a clear can match a rule created " \
-                  "since: read the flag again after a clear."
+                  "and the stored runtime rule with its revision (for expected_revision; 0 while there is no stored " \
+                  "rule). A rule created after clear_rule starts its revisions above the cleared rule's, so a " \
+                  "revision read before a clear never matches it."
       schema({ key: { type: "string", description: "The flag key, e.g. new_checkout" },
                unit: { type: "string", description: "The flag's unit (optional; must match the declaration)" },
                unit_key: { type: "string", description: "Evaluate for this unit key (needs flags:write and a reason)" },

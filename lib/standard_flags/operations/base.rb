@@ -17,7 +17,8 @@ module StandardFlags
     # 4. In one store write: create the rule on first use (salt and hash
     #    version from the flag's `bucketing:`, else a random salt and v2) and
     #    lock it, then the cohorts it needs (by id); check
-    #    `expected_revision` against its lock_version (:stale_revision);
+    #    `expected_revision` against its lock_version, or against 0 for a
+    #    rule the write creates (:stale_revision);
     #    validate (:invalid, :limit_exceeded); save, keeping member_count and
     #    full_since in step; check the whole rule again if it is running, so
     #    no edit leaves one the read path can't serve; increment the state
@@ -29,8 +30,10 @@ module StandardFlags
     #
     # Results carry `value: { key: or cohort:, rule: or state:, revision:,
     # store_revision: }` plus what the operation changed. `revision` is the
-    # number `expected_revision` is checked against: a rule's lock_version,
-    # or for cohort operations the store's revision. `store_revision` is
+    # number `expected_revision` is checked against: a rule's lock_version
+    # (0 while the flag has no stored rule), or for cohort operations the
+    # store's revision. A new rule's revisions start at the store's
+    # revision, so they never repeat for a key, even across a ClearRule. `store_revision` is
     # always the store's. `warnings` lists anything about a committed change
     # the caller should know (SetValue on a paused rule, say). Success
     # means the write committed (or, inside a host transaction, will commit
@@ -235,8 +238,10 @@ module StandardFlags
       # cohorts, check the revision, perform, re-check a running rule, bump,
       # record.
       def run
-        @rule = tx.lock_rule(@key) || tx.create_rule(@key, **bucketing)
-        check_revision!(@rule.lock_version)
+        locked = tx.lock_rule(@key)
+        @rule = locked || tx.create_rule(@key, **bucketing)
+        @created = locked.nil? && (!tx.respond_to?(:created_rule?) || tx.created_rule?(@key))
+        @created ? check_no_rule! : check_revision!(@rule.lock_version)
         @cohorts = tx.lock_cohorts(cohort_keys)
         before = @rule.audit_state
         extra = perform || {}
@@ -274,6 +279,18 @@ module StandardFlags
 
         raise Failure.new(:stale_revision, "#{authorization_key.inspect} is at revision #{current}, " \
                                            "not #{@expected_revision}; reload and try again")
+      end
+
+      # For a rule this write creates: `expected_revision: 0` means "the flag
+      # has no stored rule". No stored rule ever has revision 0 (every write
+      # saves the rule it creates, and a new rule's revisions start at the
+      # store's revision), so 0 never matches one, and a revision read
+      # before a clear never matches the rule created after it.
+      def check_no_rule!
+        return if @expected_revision.nil? || @expected_revision.zero?
+
+        raise Failure.new(:stale_revision, "#{authorization_key.inspect} has no stored rule (revision 0), " \
+                                           "not revision #{@expected_revision}; reload and try again")
       end
 
       # Asks `config.validate_write` about the change (a refusal raises, so

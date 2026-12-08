@@ -42,7 +42,7 @@ module StandardFlags
         Experiments.experiment!(definition)
         check_bucketing!
         check_store!
-        unless @rule.lock_version.zero? && @rule.draft?
+        unless @created
           raise Failure.new(:invalid, ":#{@key} already has a stored rule (revision #{@rule.lock_version}); " \
                                       "ImportExperiment only creates one")
         end

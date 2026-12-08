@@ -37,7 +37,7 @@ RSpec.describe "the write path on Postgres", :db, registry: OperationHelpers::RE
       expect(revision).to eq(9)
       rule = models::Rule.find_by!(key: "strict_gates")
       expect(rule).to have_attributes(status: "running", hash_version: 2, percentage_bps: 2_500, rollout_value: "on",
-                                      fallthrough_value: "sensor", member_count: 1, lock_version: 5,
+                                      fallthrough_value: "sensor", member_count: 1, lock_version: 7, # created at revision 2, five writes
                                       cohorts: [ { "cohort" => "staff", "value" => "on" } ],
                                       conditions: { "platforms" => [ "ios" ], "versions" => { "ios" => ">= 2.0" } })
       expect(rule.salt).to match(/\A\h{32}\z/)
@@ -101,6 +101,21 @@ RSpec.describe "the write path on Postgres", :db, registry: OperationHelpers::RE
     expect(threads.map(&:value)).to all(be_success)
     expect(models::Rule.where(key: "new_checkout").count).to eq(1)
     expect(models::Rule.find_by!(key: "new_checkout")).to have_attributes(lock_version: 2, member_count: 1)
+  end
+
+  it "takes expected_revision: 0 from only the writer that created the rule; the other finds it and is stale" do
+    gate = Queue.new
+    threads = 2.times.map do
+      in_thread do
+        gate.pop
+        op(ops::AddMembers, :new_checkout, keys: [ "1" ], expected_revision: 0)
+      end
+    end
+    2.times { gate << true }
+    results = threads.map(&:value)
+    expect(results.map(&:success?).sort_by { |s| s ? 0 : 1 }).to eq([ true, false ])
+    expect(results.reject(&:success?).map(&:code)).to eq([ :stale_revision ])
+    expect(models::Rule.where(key: "new_checkout").count).to eq(1)
   end
 
   it "commits and rolls back with the host's own transaction" do

@@ -64,8 +64,9 @@ RSpec.describe StandardFlags::Tooling, registry: OperationHelpers::REGISTRY do
 
     it "adds and removes members on flags and cohorts" do
       store.put_cohort(:staff, unit: :account)
+      # put_cohort moved the store to revision 1, where the new rule starts.
       expect(command(:members_add, KEY: "new_checkout", KEYS: "a, b", VALUE: "off", REASON: "x").message)
-        .to eq("flags:members:add new_checkout: ok, revision 1 (status draft, 2 added, 0 updated)")
+        .to eq("flags:members:add new_checkout: ok, revision 2 (status draft, 2 added, 0 updated)")
       expiry = (Time.now.utc + 600).iso8601
       expect(command(:members_add, KEY: "cohort:staff", KEYS: "a", UNIT: "account", EXPIRES_AT: expiry, REASON: "x").message)
         .to eq("flags:members:add cohort:staff: ok, revision 3 (1 added, 0 updated)")
