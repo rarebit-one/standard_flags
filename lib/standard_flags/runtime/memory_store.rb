@@ -83,14 +83,17 @@ module StandardFlags
       end
 
       # Creates or replaces the rule for `key`. Unset attributes keep their
-      # current value; the salt defaults to the key.
+      # current value; the salt defaults to the key. A new rule starts one
+      # above the store's revision, like a rule an operation creates and
+      # saves, so no stored rule is at revision 0; replacing a rule keeps
+      # its revision.
       def put_rule(key, **attributes)
         unknown = attributes.keys - RULE_ATTRIBUTES
         raise ArgumentError, "unknown rule attribute(s): #{unknown.join(', ')}" unless unknown.empty?
 
         key = key.to_sym
         mutate do
-          current = @rules[key]&.to_h || { id: next_id, key: key, salt: key.to_s }
+          current = @rules[key]&.to_h || { id: next_id, key: key, salt: key.to_s, lock_version: @revision + 1 }
           rule = Rule.build(**current.merge(normalize_rule(attributes), member_count: count_members(rule_id: current[:id])))
           raise ArgumentError, "status must be one of #{Values::STATUSES.join('/')}" unless Values::STATUSES.include?(rule.status)
 
@@ -420,12 +423,24 @@ module StandardFlags
       class Transaction
         def initialize(store)
           @store = store
+          @created = []
         end
 
-        %i[lock_rule create_rule save_rule lock_cohort lock_cohorts create_cohort save_cohort rules_attached_to
+        %i[lock_rule save_rule lock_cohort lock_cohorts create_cohort save_cohort rules_attached_to
            upsert_members remove_members count_members count_removed_members delete_rule lock_revision
            bump_revision].each do |name|
           define_method(name) { |*args, **kwargs| @store.__send__(:"tx_#{name}", *args, **kwargs) }
+        end
+
+        def create_rule(key, salt:, hash_version:)
+          existed = @store.__send__(:tx_lock_rule, key)
+          @store.__send__(:tx_create_rule, key, salt: salt, hash_version: hash_version).tap do
+            @created << key.to_sym unless existed
+          end
+        end
+
+        def created_rule?(key)
+          @created.include?(key.to_sym)
         end
 
         def isolated(&)
@@ -462,9 +477,12 @@ module StandardFlags
         @rules[key.to_sym]
       end
 
+      # lock_version starts at the store's revision, so a rule created again
+      # after a clear never takes a revision the cleared one had.
       def tx_create_rule(key, salt:, hash_version:)
         key = key.to_sym
-        @rules[key] ||= Rule.build(id: next_id, key: key, salt: salt, hash_version: hash_version, updated_at: Time.now)
+        @rules[key] ||= Rule.build(id: next_id, key: key, salt: salt, hash_version: hash_version, lock_version: @revision,
+                                   updated_at: Time.now)
       end
 
       def tx_save_rule(rule, attributes)

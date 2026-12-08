@@ -112,7 +112,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
                                                               "label" => "Pinned by environment (STANDARD_FLAGS_GLOBAL_BANNER)" })
       expect(flags["new_checkout"]).to include("kind" => "flag", "owner" => "payments", "unit" => "account",
                                                "values" => %w[on off], "pinned" => nil,
-                                               "rule" => { "status" => "running", "revision" => 0, "percentage_bps" => 500, "member_count" => 0,
+                                               "rule" => { "status" => "running", "revision" => 1, "percentage_bps" => 500, "member_count" => 0,
                                                             "dropped" => nil })
       expect(flags["strict_gates"]).to include("values" => %w[off sensor on], "source" => "code_default", "rule" => nil)
       expect(JSON.parse(JSON.generate(result))).to eq(result)
@@ -143,7 +143,7 @@ RSpec.describe StandardFlags::MCP, registry: OperationHelpers::REGISTRY do
       result = call("get_flag", { "key" => "new_checkout", "unit" => "account", "unit_key" => "acct-7731", "reason" => "support" })
       expect(result["evaluation"]).to eq("unit_key" => "•••7731", "value" => "on", "variant" => "on", "reason" => "TARGETING_MATCH",
                                          "error_code" => nil, "rule_id" => "allow", "source" => "runtime_rule")
-      expect(result["rule"]).to include("status" => "running", "revision" => 0, "fallthrough_value" => "off", "member_count" => 1)
+      expect(result["rule"]).to include("status" => "running", "revision" => 1, "fallthrough_value" => "off", "member_count" => 1)
       expect(result).to include("default" => "off", "pinned" => nil, "runtime_rules" => true)
       expect(calls).to eq([ [ user, "flags:read", :new_checkout ], [ user, "flags:write", :new_checkout ] ])
       expect_no_unit_keys(result)

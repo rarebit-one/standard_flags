@@ -98,8 +98,9 @@ module StandardFlags
 
       # Ramp (unless the rule is at `bps`), then Start (unless it is
       # running), each expecting the revision the plan read: the rule as
-      # the checks saw it (0 when there was none, which a rule the Ramp
-      # creates has), then as the Ramp left it. A rule someone else
+      # the checks saw it (0 when there was none: "no stored rule", which
+      # only the write that creates the rule passes), then as the Ramp left
+      # it. A rule someone else
       # already left serving `bps` (a Restart or Start that committed after
       # the read) leaves nothing to do: the plan carries on with the rule as
       # it is now, on its current epoch. Any other change refuses

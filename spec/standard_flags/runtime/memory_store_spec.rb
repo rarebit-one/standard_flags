@@ -47,6 +47,24 @@ RSpec.describe StandardFlags::Runtime::MemoryStore do
     expect(ran).to eq(%i[outer inner])
   end
 
+  it "starts a created rule's lock_version at the store's revision, and knows which rules the write created" do
+    store.put_cohort(:staff, unit: :account)
+    store.put_rule(:x, status: :running)
+    store.write do |tx|
+      expect(tx.create_rule(:y, salt: "s", hash_version: 2).lock_version).to eq(2)
+      expect(tx.create_rule(:x, salt: "s", hash_version: 2).key).to eq(:x)
+      expect([ tx.created_rule?(:y), tx.created_rule?("y"), tx.created_rule?(:x) ]).to eq([ true, true, false ])
+    end
+  end
+
+  it "starts a rule put_rule creates one above the store's revision, and keeps it when put_rule replaces the rule" do
+    store.put_cohort(:staff, unit: :account)
+    store.put_rule(:x, status: :running)
+    expect(store.rule(:x).lock_version).to eq(2)
+    store.put_rule(:x, percentage_bps: 500)
+    expect(store.rule(:x)).to have_attributes(lock_version: 2, percentage_bps: 500)
+  end
+
   it "returns nil from create_cohort when the key is taken" do
     store.write { |tx| tx.create_cohort("staff", unit: :account) }
     expect(store.write { |tx| tx.create_cohort("staff", unit: :phone) }).to be_nil

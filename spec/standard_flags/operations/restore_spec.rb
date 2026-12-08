@@ -626,9 +626,9 @@ RSpec.describe StandardFlags::Operations::Restore, registry: OperationHelpers::R
     end
 
     it "to a time after the clear clears a rule created since, through ClearRule" do
-      op!(ops::SetValue, :global_banner, value: false)
+      revision = op!(ops::SetValue, :global_banner, value: false).value[:revision]
       planned = entry(restore(after_clear, keys: %w[global_banner]), :global_banner)
-      expect(planned).to include(status: "planned", changes: [ "clear the stored rule (revision 1); there was none then" ])
+      expect(planned).to include(status: "planned", changes: [ "clear the stored rule (revision #{revision}); there was none then" ])
 
       events = events_during { expect(restore(after_clear, keys: %w[global_banner], apply: true)).to be_success }
       cleared = events.find { |name, _| name == "standard_flags.flag.cleared" }.last
@@ -636,10 +636,11 @@ RSpec.describe StandardFlags::Operations::Restore, registry: OperationHelpers::R
       expect(store.rule(:global_banner)).to be_nil
     end
 
-    it "reads the rule created since, not the older rule's higher revisions, once it exists" do
-      op!(ops::SetValue, :global_banner, value: false)
+    it "reads the rule created since, whose revisions start above the cleared rule's, once it exists" do
+      revision = op!(ops::SetValue, :global_banner, value: false).value[:revision]
       now = checkpoint
-      expect(trail.rule_states(now)[:global_banner]).to include("fallthrough_value" => "off", "lock_version" => 1)
+      expect(revision).to be > 2
+      expect(trail.rule_states(now)[:global_banner]).to include("fallthrough_value" => "off", "lock_version" => revision)
       expect(trail.rule_states(after_clear)[:global_banner]).to eq(StandardFlags::AuditTrail::CLEARED)
       expect(trail.rule_states(before_clear)[:global_banner]).to include("lock_version" => 2)
     end

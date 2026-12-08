@@ -584,6 +584,10 @@ store.put_rule(:new_checkout, cohorts: { staff: true })
 StandardFlags.configure { |c| c.runtime_rules = true; c.runtime_store = store }
 ```
 
+A rule `put_rule` creates starts one above the store's revision, as one an
+operation creates does, so `expected_revision: 0` never matches it.
+Replacing a rule keeps its revision.
+
 ### Privacy
 
 Unit keys are stored raw, because writes and lookups need the real value.
@@ -971,7 +975,11 @@ the change (`rule:` or `state:`), `revision:` and `store_revision:`, plus
 what the operation changed. `revision` is the number `expected_revision` is
 checked against, so it can be passed straight back: a rule's `lock_version`,
 or for cohort operations the store's revision. `store_revision` is always
-`standard_flags_state.revision`.
+`standard_flags_state.revision`. While a flag has no stored rule, its
+revision is 0: `expected_revision: 0` lets the write go ahead only if it is
+the one that creates the rule. A new rule's revisions start at the store's
+revision, so they never repeat for a key, even after a
+[clear](#clearing-a-rule).
 
 **`SetValue` on a draft starts it.** A rule starts as a draft, and a draft
 serves the code default, so a value set on a flag nobody had touched would
@@ -1060,13 +1068,14 @@ The `standard_flags.flag.cleared` row keeps the whole rule in `before` (its
 audit state and its weight history) with `after: nil`, `cleared_revision`
 (its last revision) and `removed_members`. The Result's value has `rule:
 nil`, `revision: nil` and the cleared rule as `cleared`. The next write to
-the flag creates a new rule from revision 0, with a new salt unless the flag
-declares `bucketing:` or a static rule.
+the flag creates a new rule, with a new salt unless the flag declares
+`bucketing:` or a static rule.
 
-**Revisions start again after a clear.** A revision read before a clear can
-match a rule created since, and pass `expected_revision` against it. Read
-the flag again (`get_flag`, `flags:show`) after a clear before writing to
-it.
+**Revisions never repeat across a clear.** The new rule's revisions start
+at the store's revision, above every revision the cleared rule had, so an
+`expected_revision` read before the clear is refused (`:stale_revision`)
+rather than matching the new rule. `expected_revision: 0` ("no stored
+rule") is what creates it again.
 
 `dry_run: true` takes the same lock and makes every check, then changes
 nothing: no delete, no revision bump, no audit row, and
@@ -1111,8 +1120,9 @@ numbers all work.
 4. **One transaction.** The rule is created on first use (salt and hash
    version from `bucketing:`, else a random salt and v2) and locked `FOR
    UPDATE`, then the cohorts it needs, by id; `expected_revision` is checked
-   against its `lock_version` (`:stale_revision`; for cohort operations,
-   against the store's revision); the change is validated and saved. A rule
+   against its `lock_version`, or against 0 for a rule the write creates
+   (`:stale_revision`; for cohort operations, against the store's
+   revision); the change is validated and saved. A rule
    that is running afterwards is checked whole, as `Start` checks it, so no
    edit can leave one the read path would refuse. Then
    `standard_flags_state.revision` moves on. Inside the app's own
@@ -1387,8 +1397,8 @@ restore.call(at: Time.utc(2026, 11, 20, 9), keys: %w[new_checkout cohort:staff],
   failure (`:partial_failure`) whose `value` still lists what was applied,
   what failed and why.
 - **A cleared rule.** A `standard_flags.flag.cleared` row ends a rule's
-  history: a rule created again afterwards starts from revision 0, so rows
-  from before the clear never outrank it. A flag cleared by T and not
+  history: rows from before the clear never count for a rule created again
+  afterwards (one created under 0.7.0 started again from revision 0). A flag cleared by T and not
   created again had no stored rule then: a rule created since is cleared
   again, through `ClearRule` (so one with members or exposures fails that
   target, and a plan's target is skipped first; a dry run checks it first and notes "would be
@@ -1880,7 +1890,7 @@ end
 | `list_flags` | `flags:read` (per flag) | Every flag the actor may read: kind, owner, values, value with no unit, source, ENV pin, rule summary. |
 | `get_flag` | `flags:read`; with `unit_key`, `flags:write` and `reason` | One flag: value, reason, `rule_id` and source (`env_pin`, `runtime_rule`, `guard`, `code_default`, `error`, `test_override`), the ENV pin and the stored rule in full. With `unit_key` (normalised through the unit's `key:`, masked in the answer) it evaluates for that unit, which is a reveal (below). |
 | `start_flag`, `pause_flag`, `stop_flag`, `ramp_flag`, `set_flag_value` | as the operation | Run Start, Pause, Stop, Ramp and SetValue. `set_flag_value` returns `started: true` when it started a draft, and `warnings` when the rule is paused. |
-| `clear_rule` | `flags:write` | Run [ClearRule](#clearing-a-rule), also for a tombstoned or undeclared key's leftover rule. `expected_revision` is required here (revisions start again after a clear, so read the flag again afterwards); `dry_run: true` checks and returns the rule it would clear, changing nothing; `purge_membership_history: true` also deletes the rule's removed memberships. |
+| `clear_rule` | `flags:write` | Run [ClearRule](#clearing-a-rule), also for a tombstoned or undeclared key's leftover rule. `expected_revision` is required here (a rule created after the clear starts its revisions above the cleared rule's, so a revision read before it never applies); `dry_run: true` checks and returns the rule it would clear, changing nothing; `purge_membership_history: true` also deletes the rule's removed memberships. |
 | `list_members` | `flags:read` | One page (`offset`, `limit` up to 200) of a flag's (`key`) or a cohort's (`cohort`) members. |
 | `add_members`, `remove_members` | `flags:write` | Run AddMembers and RemoveMembers on a flag or a cohort. |
 | `list_cohorts`, `get_cohort` | `flags:read` (per cohort) | Cohorts with their unit, member count, archived state and the flags they're attached to. |

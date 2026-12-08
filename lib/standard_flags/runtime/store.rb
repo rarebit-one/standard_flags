@@ -156,6 +156,25 @@ module StandardFlags
     # * create_rule(key, salt:, hash_version:)
     #                               — creates a draft rule (or, if another
     #                                 writer just did, returns theirs), locked.
+    #                                 Its lock_version starts at the store's
+    #                                 current revision (0 only when there is
+    #                                 none yet). A write moves a rule's
+    #                                 lock_version by one and the revision by
+    #                                 at least one, so a rule
+    #                                 created again after ClearRule never takes
+    #                                 a revision its key had before, and an
+    #                                 `expected_revision` read before the clear
+    #                                 can't match it. Read that revision once
+    #                                 the rule's row is in place, so a clear of
+    #                                 the same key that commits meanwhile is
+    #                                 seen.
+    # * created_rule?(key)          — whether this write's create_rule
+    #                                 inserted the rule, rather than returning
+    #                                 one a concurrent writer had just created.
+    #                                 Optional: without it, a rule create_rule
+    #                                 returns counts as this write's, so a
+    #                                 concurrent writer's rule takes
+    #                                 `expected_revision: 0` ("no stored rule").
     # * save_rule(rule, attributes) — updates the rule and returns it, with
     #                                 lock_version moved on by one.
     # * lock_cohort(key) / create_cohort(key, unit:, name:, description:) /
