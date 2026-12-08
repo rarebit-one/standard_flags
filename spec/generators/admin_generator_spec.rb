@@ -230,13 +230,13 @@ RSpec.describe StandardFlags::Generators::AdminGenerator, type: :generator do
                                                  "members" => include("total" => 1, "members" => [ include("unit_key" => "•••7731") ])))
       expect_no_unit_keys(last_response.body)
 
-      post "/spec-admin/flags/new_checkout/ramp", { bps: "500", reason: "canary", expected_revision: "0" }
+      post "/spec-admin/flags/new_checkout/ramp", { bps: "500", reason: "canary", expected_revision: "1" }
       expect([ last_response.status, URI(last_response.location).path, store.rule(:new_checkout).percentage_bps ])
         .to eq([ 302, "/spec-admin/flags/new_checkout", 500 ])
 
       follow_redirect!
-      expect(page["props"]["flash"]).to eq("notice" => "Ramp: done (revision 1)")
-      expect(page["props"]["flag"]["rule"]).to include("percentage_bps" => 500, "revision" => 1)
+      expect(page["props"]["flash"]).to eq("notice" => "Ramp: done (revision 2)")
+      expect(page["props"]["flag"]["rule"]).to include("percentage_bps" => 500, "revision" => 2)
     end
 
     it "runs every operation's action" do

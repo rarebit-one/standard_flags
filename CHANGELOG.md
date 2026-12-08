@@ -18,7 +18,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   revision read before a ClearRule can match the rule created after it.
   Without `created_rule?`, a concurrent writer's new rule takes
   `expected_revision: 0`. The new cases in
-  `conformance/operations/write_path.json` check the revisions.
+  `conformance/operations/write_path.json` check the revisions. A store
+  that runs writes concurrently should read the starting revision after the
+  rule's row is in place, not before: a clear of the same key that commits
+  in between is then seen (the ActiveRecord store reads it in a statement
+  after its insert).
+- **`MemoryStore#put_rule`** starts a rule it creates one above the store's
+  revision, like a rule an operation creates, rather than at 0, so
+  `expected_revision: 0` no longer matches it. A spec that set up a rule
+  with `put_rule` and then wrote with `expected_revision: 0` should read the
+  rule's revision instead.
+- **Known limit: `standard_flags_rules.lock_version` is a 32-bit integer**
+  and the store's revision is 64-bit. A new rule now starts at the store's
+  revision, so a store whose revision passes 2,147,483,647 (rolled-back
+  writes and purges use numbers too) can no longer create rules. Realistic
+  write rates are far below that. No migration ships for it; a host that
+  needs the headroom can change the column to `bigint`.
 - **New rules' revisions are no longer small.** A rule created by a write
   starts at the store's revision, so its first `revision` is the store's
   revision plus one rather than 1. Existing rules and rows are untouched (no

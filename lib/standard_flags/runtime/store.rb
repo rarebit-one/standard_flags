@@ -164,7 +164,10 @@ module StandardFlags
     #                                 created again after ClearRule never takes
     #                                 a revision its key had before, and an
     #                                 `expected_revision` read before the clear
-    #                                 can't match it.
+    #                                 can't match it. Read that revision once
+    #                                 the rule's row is in place, so a clear of
+    #                                 the same key that commits meanwhile is
+    #                                 seen.
     # * created_rule?(key)          — whether this write's create_rule
     #                                 inserted the rule, rather than returning
     #                                 one a concurrent writer had just created.

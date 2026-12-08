@@ -83,14 +83,17 @@ module StandardFlags
       end
 
       # Creates or replaces the rule for `key`. Unset attributes keep their
-      # current value; the salt defaults to the key.
+      # current value; the salt defaults to the key. A new rule starts one
+      # above the store's revision, like a rule an operation creates and
+      # saves, so no stored rule is at revision 0; replacing a rule keeps
+      # its revision.
       def put_rule(key, **attributes)
         unknown = attributes.keys - RULE_ATTRIBUTES
         raise ArgumentError, "unknown rule attribute(s): #{unknown.join(', ')}" unless unknown.empty?
 
         key = key.to_sym
         mutate do
-          current = @rules[key]&.to_h || { id: next_id, key: key, salt: key.to_s }
+          current = @rules[key]&.to_h || { id: next_id, key: key, salt: key.to_s, lock_version: @revision + 1 }
           rule = Rule.build(**current.merge(normalize_rule(attributes), member_count: count_members(rule_id: current[:id])))
           raise ArgumentError, "status must be one of #{Values::STATUSES.join('/')}" unless Values::STATUSES.include?(rule.status)
 

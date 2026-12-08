@@ -584,6 +584,10 @@ store.put_rule(:new_checkout, cohorts: { staff: true })
 StandardFlags.configure { |c| c.runtime_rules = true; c.runtime_store = store }
 ```
 
+A rule `put_rule` creates starts one above the store's revision, as one an
+operation creates does, so `expected_revision: 0` never matches it.
+Replacing a rule keeps its revision.
+
 ### Privacy
 
 Unit keys are stored raw, because writes and lookups need the real value.

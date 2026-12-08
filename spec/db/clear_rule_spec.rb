@@ -207,6 +207,44 @@ RSpec.describe "ClearRule on Postgres", :db, registry: proc {
     expect(models::Rule.find_by!(key: "global_banner")).to have_attributes(fallthrough_value: "off", lock_version: store_revision + 1)
   end
 
+  # A SetValue on a thread whose create_rule pauses before its insert
+  # (after its lock_rule found no rule) until `resume` is pushed to.
+  def create_paused_before_insert(key, resume)
+    paused = Queue.new
+    allow(models::Rule).to receive(:insert_all).and_wrap_original do |original, *args, **kwargs|
+      if Thread.current[:pause_create]
+        Thread.current[:pause_create] = false
+        paused << true
+        resume.pop
+      end
+      original.call(*args, **kwargs)
+    end
+    thread = Thread.new do
+      models::Record.connection_pool.with_connection do
+        Thread.current[:pause_create] = true
+        op(ops::SetValue, key, value: true)
+      end
+    end
+    paused.pop
+    thread
+  end
+
+  # Meanwhile another writer creates the rule and a clear deletes it, both
+  # committing. The paused create's seed is read after its insert, so it
+  # sees the clear's revision and never takes the cleared rule's.
+  it "seeds a rule created while a create and a clear of the same key commit from the revision after the clear" do
+    resume = Queue.new
+    creating = create_paused_before_insert(:global_banner, resume)
+    cleared = op!(ops::SetValue, :global_banner, value: false).value[:revision]
+    expect(clear(:global_banner, expected_revision: cleared)).to be_success
+    resume << true
+
+    created = creating.value
+    expect(created).to be_success, -> { created.inspect }
+    expect(created.value[:revision]).to be > cleared
+    expect(op(ops::SetValue, :global_banner, value: false, expected_revision: cleared).code).to eq(:stale_revision)
+  end
+
   it "ends the rule in AuditTrail: a restore after the clear clears the rule created since, before it creates it again" do
     op!(ops::SetValue, :global_banner, value: true)
     op!(ops::SetConditions, :global_banner, platforms: %w[ios])

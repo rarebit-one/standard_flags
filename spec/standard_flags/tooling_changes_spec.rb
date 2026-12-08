@@ -114,7 +114,7 @@ RSpec.describe StandardFlags::Tooling, registry: OperationHelpers::REGISTRY do
       StandardFlags.config.env_source = { "STANDARD_FLAGS_NEW_CHECKOUT" => "false" }
       expect(described_class.new("new_checkout").render).to include(
         "new_checkout (flag, owner: payments, unit: account)", "value here: false (ENV_PIN)",
-        "pinned by STANDARD_FLAGS_NEW_CHECKOUT", "rule: running, revision 0 (store revision 1)",
+        "pinned by STANDARD_FLAGS_NEW_CHECKOUT", "rule: running, revision 1 (store revision 1)",
         "percentage: 10000 bps → on, full since 2026-11-01T00:00:00Z",
         'conditions: {"platforms":["ios"]}', "cohorts: staff → on", "members: 0"
       )

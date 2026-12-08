@@ -57,6 +57,14 @@ RSpec.describe StandardFlags::Runtime::MemoryStore do
     end
   end
 
+  it "starts a rule put_rule creates one above the store's revision, and keeps it when put_rule replaces the rule" do
+    store.put_cohort(:staff, unit: :account)
+    store.put_rule(:x, status: :running)
+    expect(store.rule(:x).lock_version).to eq(2)
+    store.put_rule(:x, percentage_bps: 500)
+    expect(store.rule(:x)).to have_attributes(lock_version: 2, percentage_bps: 500)
+  end
+
   it "returns nil from create_cohort when the key is taken" do
     store.write { |tx| tx.create_cohort("staff", unit: :account) }
     expect(store.write { |tx| tx.create_cohort("staff", unit: :phone) }).to be_nil
