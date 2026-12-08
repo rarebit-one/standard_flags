@@ -44,6 +44,16 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
 
   def units(prefix, count) = (1..count).map { |i| "#{prefix}-#{i}" }
 
+  # A rule created by an operation gets a random salt, so an example that
+  # hashes units and then asserts the check passes would fail now and then
+  # (about 2 in 100,000 runs each, at the 0.001 alarm). Those examples seed
+  # the rule with a fixed salt, chosen so each of their checks passes
+  # comfortably (every e-value below 0.6, every count within 1.3 standard
+  # deviations of its share).
+  def fixed_salt!
+    store.put_rule(:logged_checkout, salt: "logged-checkout-split")
+  end
+
   it "says why it doesn't apply, and is off with srm: false" do
     reason = lambda do |plan, key|
       described_class.skip_reason(StandardFlags.registry.plan(plan), run(start(plan, key)), StandardFlags.registry)
@@ -55,6 +65,7 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
   end
 
   it "counts the units first seen in the stage, by the value they were served, from the first stage on" do
+    fixed_salt!
     id = start
     settle
     fresh = units("new", 600)
@@ -67,6 +78,7 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
   # percentage until its next refresh (and a unit of work keeps its rules to
   # the end), so a stage's first units can be served the old split.
   it "leaves out units first seen while the stage settles" do
+    fixed_salt!
     id = start
     travel 60
     op!(plan_ops::AdvancePlan, id)
@@ -85,6 +97,7 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
   # Review repro: units seen at 1% that skip the 10% stage and return at 50%
   # get their rows rewritten; counting rewritten rows held clean plans.
   it "leaves out units seen in an earlier stage, whenever they return" do
+    fixed_salt!
     id = start(:ramp)
     visit(units("early", 4_000))
     advance(id)
@@ -99,6 +112,7 @@ RSpec.describe StandardFlags::Plans::SplitCheck, :plans, registry: PlanHelpers::
   # Review repro: a flag ramped to 30% and back before the plan leaves stale
   # "on" rows that flip when those units return.
   it "leaves out units the flag served before the plan" do
+    fixed_salt!
     op!(plan_ops::Ramp, :logged_checkout, bps: 3_000)
     op!(plan_ops::Start, :logged_checkout)
     visit(units("old", 4_000))
